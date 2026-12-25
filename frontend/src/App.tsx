@@ -1,0 +1,2275 @@
+
+import { useState, useRef, useEffect } from "react";
+import "./App.css";
+
+import {
+  RoleSelection,
+  RestaurantDashboard,
+  DeliveryDashboard,
+} from "./RoleDashboards";
+
+import {
+  searchRestaurants,
+  getRestaurantMenu,
+  chatWithGenie,
+  loginCustomer,
+  registerCustomer,
+  isLoggedIn,
+  logout,
+  getCustomerProfile,
+  updateDeliveryAddress,
+  getCart,
+  addToCart,
+  previewCartOrder,
+  placeCartOrder,
+  type CartResponse,
+  type Restaurant,
+  type Dish,
+  type CustomerProfile,
+  type AddressRequest,
+} from "./api";
+
+interface ChatMessage {
+  role: "user" | "assistant";
+  text: string;
+}
+
+interface LocationInfo {
+  latitude: number;
+  longitude: number;
+  address: string;
+  city: string;
+  district: string;
+  state: string;
+  postcode: string;
+  accuracy: number;
+}
+
+function makeSpeechFriendly(text: string): string {
+  return text
+    .replace(/\*\*/g, "")
+    .replace(/__/g, "")
+    .replace(/\*/g, "")
+    .replace(/_/g, "")
+    .replace(/`{1,3}/g, "")
+    .replace(/^#{1,6}\s*/gm, "")
+    .replace(/\(Dish ID:\s*[^)]+\)/gi, "")
+    .replace(/\bDish ID:\s*[A-Za-z0-9-]+/gi, "")
+    .replace(/^\s*[-*•]\s*/gm, "")
+    .replace(/^\s*\d+\.\s*/gm, "")
+    .replace(/\bx\s*(\d+)\b/gi, "quantity $1")
+    .replace(/₹\s*([\d,]+(?:\.\d+)?)/g, "$1 rupees")
+    .replace(/\b(\d+(?:\.\d+)?)\s*₹/g, "$1 rupees")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+    .replace(/[⚠️✓✔️⭐●🍃]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function foodPhoto(name: string): string {
+  const value = name.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  // Match specific dishes before broad categories so paneer and chicken biryani
+  // do not all display the same generic rice photograph.
+  const photos: Array<[string[], string]> = [
+    [["paneer biryani", "paneer dum biryani"], "https://images.unsplash.com/photo-1631515243349-e0cb75fb8d3a?w=900&q=85"],
+    [["chicken biryani", "hyderabadi chicken biryani", "dum chicken biryani"], "https://images.unsplash.com/photo-1563379091339-03246963d96c?w=900&q=85"],
+    [["mutton biryani"], "https://images.unsplash.com/photo-1642821373181-696a54913e93?w=900&q=85"],
+    [["veg biryani", "vegetable biryani"], "https://images.unsplash.com/photo-1599043513900-ed6fe01d3833?w=900&q=85"],
+    [["biryani"], "https://images.unsplash.com/photo-1589302168068-964664d93dc0?w=900&q=85"],
+    [["masala dosa", "mysore dosa", "dosa"], "https://images.unsplash.com/photo-1668236543090-82eba5ee5976?w=900&q=85"],
+    [["idli"], "https://images.unsplash.com/photo-1589301760014-d929f3979ddd?w=900&q=85"],
+    [["vada", "medu vada"], "https://images.unsplash.com/photo-1601050690597-df0568f70950?w=900&q=85"],
+    [["upma"], "https://images.unsplash.com/photo-1606491956689-2ea866880c84?w=900&q=85"],
+    [["pizza"], "https://images.unsplash.com/photo-1513104890138-7c749659a591?w=900&q=85"],
+    [["burger"], "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=900&q=85"],
+    [["cake", "dessert", "gulab jamun", "rasmalai"], "https://images.unsplash.com/photo-1551024506-0bccd828d307?w=900&q=85"],
+    [["chicken"], "https://images.unsplash.com/photo-1604908176997-125f25cc6f3d?w=900&q=85"],
+  ];
+  const match = photos.find(([keywords]) => keywords.some((keyword) => value.includes(keyword)));
+  return match?.[1] ?? "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=900&q=85";
+}
+
+function App() {
+  const [selectedRole, setSelectedRole] = useState<
+    "customer" | "restaurant" | "delivery" | null
+  >(null);
+
+  // AUTHENTICATION
+  const [authenticated, setAuthenticated] = useState(isLoggedIn());
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authName, setAuthName] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPhone, setAuthPhone] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [authCity, setAuthCity] = useState("Hyderabad");
+  const [customerName, setCustomerName] = useState("");
+
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState("");
+
+  // CUSTOMER PROFILE
+  const [showProfile, setShowProfile] = useState(false);
+  const [profile, setProfile] = useState<CustomerProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  const [profileSuccess, setProfileSuccess] = useState("");
+  const [editingAddress, setEditingAddress] = useState(false);
+
+  const [addressLine1, setAddressLine1] = useState("");
+  const [addressLine2, setAddressLine2] = useState("");
+  const [addressCity, setAddressCity] = useState("");
+  const [addressState, setAddressState] = useState("");
+  const [addressPincode, setAddressPincode] = useState("");
+
+  // LOCATION
+  const [locationLoading, setLocationLoading] = useState(false);
+  const [locationError, setLocationError] = useState("");
+  const [locationInfo, setLocationInfo] = useState<LocationInfo | null>(null);
+  const [locationVerified, setLocationVerified] = useState(false);
+
+  // RESTAURANT SEARCH
+  const [city, setCity] = useState("Hyderabad");
+  const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
+  const [dishes, setDishes] = useState<Dish[]>([]);
+  const [cart, setCart] = useState<CartResponse | null>(null);
+  const [cartBusy, setCartBusy] = useState(false);
+  const [cartNotice, setCartNotice] = useState("");
+  const [orderPreview, setOrderPreview] = useState<any>(null);
+  const [chatExpanded, setChatExpanded] = useState(false);
+  const [selectedRestaurant, setSelectedRestaurant] =
+    useState<Restaurant | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [menuLoading, setMenuLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  // GENIE CHAT
+  const [message, setMessage] = useState("");
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      role: "assistant",
+      text: "Hello! I'm Twiggy Genie. What would you like to eat today?",
+    },
+  ]);
+
+  const [history, setHistory] = useState<unknown[]>([]);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatError, setChatError] = useState("");
+
+  // VOICE ASSISTANT
+  const [isListening, setIsListening] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [voiceError, setVoiceError] = useState("");
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [voiceConversation, setVoiceConversation] = useState(false);
+
+  const voiceConversationRef = useRef(false);
+  const recognitionRef = useRef<any>(null);
+  const listeningRef = useRef(false);
+  const sendingRef = useRef(false);
+  const finalTranscriptRef = useRef("");
+  const submitVoiceRef = useRef(false);
+  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const isSpeakingRef = useRef(false);
+  const voiceRestartTimerRef = useRef<number | null>(null);
+  const voiceSubmitTimerRef = useRef<number | null>(null);
+
+  // STOP ONLY GENIE AUDIO. KEEP THE MICROPHONE ACTIVE.
+  function stopGenieSpeaking() {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    utteranceRef.current = null;
+    isSpeakingRef.current = false;
+    setIsSpeaking(false);
+  }
+
+  // STOP THE COMPLETE HANDS-FREE SESSION.
+  function stopVoiceOrdering() {
+    voiceConversationRef.current = false;
+    setVoiceConversation(false);
+    submitVoiceRef.current = false;
+    finalTranscriptRef.current = "";
+
+    if (voiceRestartTimerRef.current !== null) {
+      window.clearTimeout(voiceRestartTimerRef.current);
+      voiceRestartTimerRef.current = null;
+    }
+    if (voiceSubmitTimerRef.current !== null) {
+      window.clearTimeout(voiceSubmitTimerRef.current);
+      voiceSubmitTimerRef.current = null;
+    }
+
+    if (recognitionRef.current) {
+      const recognition = recognitionRef.current;
+      recognitionRef.current = null;
+      recognition.abort();
+    }
+
+    listeningRef.current = false;
+    setIsListening(false);
+    setMessage("");
+    stopGenieSpeaking();
+  }
+
+  // START OR RESTART MICROPHONE RECOGNITION.
+  function startVoiceRecognition() {
+    setVoiceError("");
+    if (sendingRef.current || listeningRef.current) return;
+
+    if (voiceRestartTimerRef.current !== null) {
+      window.clearTimeout(voiceRestartTimerRef.current);
+      voiceRestartTimerRef.current = null;
+    }
+
+    const browserWindow = window as any;
+    const SpeechRecognition =
+      browserWindow.SpeechRecognition || browserWindow.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setVoiceError("Voice recognition is not supported. Please use Google Chrome.");
+      voiceConversationRef.current = false;
+      setVoiceConversation(false);
+      return;
+    }
+
+    finalTranscriptRef.current = "";
+    submitVoiceRef.current = true;
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-IN";
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      listeningRef.current = true;
+      setIsListening(true);
+    };
+
+    recognition.onresult = (event: any) => {
+      let finalText = "";
+      let interimText = "";
+
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        const transcript = result[0].transcript.trim();
+        if (result.isFinal) finalText += transcript + " ";
+        else interimText += transcript + " ";
+      }
+
+      // The first detected speech interrupts Genie immediately.
+      if (interimText.trim() && isSpeakingRef.current) {
+        stopGenieSpeaking();
+      }
+
+      if (finalText.trim()) {
+        finalTranscriptRef.current =
+          `${finalTranscriptRef.current} ${finalText}`.trim();
+
+        // Automatically send the spoken command after a short pause.
+        // This prevents the transcript from staying in the chat box
+        // waiting for the user to press Send.
+        if (voiceSubmitTimerRef.current !== null) {
+          window.clearTimeout(voiceSubmitTimerRef.current);
+        }
+
+        voiceSubmitTimerRef.current = window.setTimeout(() => {
+          voiceSubmitTimerRef.current = null;
+          if (
+            voiceConversationRef.current &&
+            !sendingRef.current &&
+            recognitionRef.current === recognition
+          ) {
+            submitVoiceRef.current = true;
+            recognition.stop();
+          }
+        }, 700);
+      }
+
+      const visibleText = `${finalTranscriptRef.current} ${interimText}`.trim();
+      if (visibleText) setMessage(visibleText);
+    };
+
+    recognition.onerror = (event: any) => {
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        setVoiceError("Please allow microphone access in Chrome settings.");
+        voiceConversationRef.current = false;
+        setVoiceConversation(false);
+        submitVoiceRef.current = false;
+      } else if (event.error !== "no-speech" && event.error !== "aborted") {
+        setVoiceError(`Microphone error: ${event.error}`);
+      }
+    };
+
+    recognition.onend = () => {
+      if (voiceSubmitTimerRef.current !== null) {
+        window.clearTimeout(voiceSubmitTimerRef.current);
+        voiceSubmitTimerRef.current = null;
+      }
+      listeningRef.current = false;
+      setIsListening(false);
+      if (recognitionRef.current === recognition) recognitionRef.current = null;
+
+      const transcript = finalTranscriptRef.current.trim();
+      const shouldSubmit = submitVoiceRef.current;
+      submitVoiceRef.current = false;
+      finalTranscriptRef.current = "";
+
+      if (shouldSubmit && transcript && !sendingRef.current) {
+        setMessage("");
+        void handleSendMessage(transcript);
+        return;
+      }
+
+      if (voiceConversationRef.current && !sendingRef.current) {
+        voiceRestartTimerRef.current = window.setTimeout(() => {
+          voiceRestartTimerRef.current = null;
+          if (voiceConversationRef.current && !sendingRef.current) {
+            startVoiceRecognition();
+          }
+        }, 300);
+      } else {
+        setMessage("");
+      }
+    };
+
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      listeningRef.current = false;
+      submitVoiceRef.current = false;
+      setIsListening(false);
+      setVoiceError("Unable to start microphone. Check Chrome microphone permissions.");
+    }
+  }
+
+  // START HANDS-FREE ORDERING.
+  function startVoiceOrdering() {
+    if (voiceConversationRef.current || sendingRef.current) return;
+    setVoiceError("");
+    voiceConversationRef.current = true;
+    setVoiceConversation(true);
+    startVoiceRecognition();
+  }
+
+  // SPEAK A SHORT RESPONSE WHILE LISTENING FOR INTERRUPTIONS.
+  function speakResponse(text: string) {
+    if (!voiceConversationRef.current) return;
+    const speechText = makeSpeechFriendly(text);
+
+    if (!voiceEnabled || !("speechSynthesis" in window) || !speechText) {
+      if (!listeningRef.current) startVoiceRecognition();
+      return;
+    }
+
+    stopGenieSpeaking();
+    const speech = new SpeechSynthesisUtterance(speechText);
+    utteranceRef.current = speech;
+    speech.lang = "en-IN";
+    speech.rate = 1.15;
+    speech.pitch = 1;
+
+    speech.onstart = () => {
+      if (utteranceRef.current === speech) {
+        isSpeakingRef.current = true;
+        setIsSpeaking(true);
+        // Keep recognition active during speech so the user can interrupt.
+        if (!listeningRef.current) startVoiceRecognition();
+      }
+    };
+
+    speech.onend = () => {
+      if (utteranceRef.current === speech) {
+        utteranceRef.current = null;
+        isSpeakingRef.current = false;
+        setIsSpeaking(false);
+        if (voiceConversationRef.current && !listeningRef.current) {
+          startVoiceRecognition();
+        }
+      }
+    };
+
+    speech.onerror = () => {
+      if (utteranceRef.current === speech) {
+        utteranceRef.current = null;
+        isSpeakingRef.current = false;
+        setIsSpeaking(false);
+        if (voiceConversationRef.current && !listeningRef.current) {
+          startVoiceRecognition();
+        }
+      }
+    };
+
+    window.speechSynthesis.speak(speech);
+  }
+
+  // CLEANUP
+  useEffect(() => {
+    return () => {
+      voiceConversationRef.current = false;
+      submitVoiceRef.current = false;
+      listeningRef.current = false;
+
+      if (voiceRestartTimerRef.current !== null) {
+        window.clearTimeout(voiceRestartTimerRef.current);
+      }
+      if (voiceSubmitTimerRef.current !== null) {
+        window.clearTimeout(voiceSubmitTimerRef.current);
+      }
+
+      recognitionRef.current?.abort();
+
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  useEffect(() => { if (authenticated) void refreshCart(); }, [authenticated]);
+
+  // HYDERABAD SERVICE AREA CHECK
+  function isInsideHyderabad(latitude: number, longitude: number) {
+    const hyderabadLatitude = 17.385;
+    const hyderabadLongitude = 78.4867;
+
+    const toRadians = (value: number) => (value * Math.PI) / 180;
+
+    const dLat = toRadians(latitude - hyderabadLatitude);
+    const dLon = toRadians(longitude - hyderabadLongitude);
+
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRadians(hyderabadLatitude)) *
+        Math.cos(toRadians(latitude)) *
+        Math.sin(dLon / 2) ** 2;
+
+    const distance =
+      6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+    return distance <= 50;
+  }
+
+  // CURRENT LOCATION DETECTION
+  function getCurrentLocation() {
+    setLocationError("");
+    setLocationInfo(null);
+    setLocationVerified(false);
+
+    if (!navigator.geolocation) {
+      setLocationError("Your browser does not support location services.");
+      return;
+    }
+
+    setLocationLoading(true);
+
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        const latitude = position.coords.latitude;
+        const longitude = position.coords.longitude;
+        const accuracy = position.coords.accuracy;
+
+        try {
+          if (accuracy > 5000) {
+            throw new Error(
+              "Location accuracy is too low. Please enable location services and try again."
+            );
+          }
+
+          const response = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}&zoom=10&addressdetails=1`
+          );
+
+          if (!response.ok) {
+            throw new Error("Unable to retrieve your address.");
+          }
+
+          const data = await response.json();
+          const address = data.address || {};
+
+          const district =
+            address.state_district || address.county || "";
+
+          const detectedCity =
+            address.village ||
+            address.town ||
+            address.city ||
+            address.municipality ||
+            address.suburb ||
+            "Unknown area";
+
+          const detectedState = address.state || "";
+          const postcode = address.postcode || "";
+          const fullAddress = data.display_name || "Location detected";
+
+          const insideArea =
+            district.toLowerCase().includes("hyderabad") &&
+            isInsideHyderabad(latitude, longitude);
+
+          setLocationInfo({
+            latitude,
+            longitude,
+            address: fullAddress,
+            city: detectedCity,
+            district: district || "Unknown district",
+            state: detectedState,
+            postcode,
+            accuracy,
+          });
+
+          setLocationVerified(insideArea);
+
+          if (insideArea) {
+            setAuthCity("Hyderabad");
+            setLocationError("");
+          } else {
+            setAuthCity(detectedCity);
+            setLocationError(
+              `Your detected location is ${detectedCity}, ${district || "unknown district"}. Sorry, this location is outside our Hyderabad delivery area.`
+            );
+          }
+        } catch (err) {
+          setLocationError(
+            err instanceof Error
+              ? err.message
+              : "Unable to detect your address."
+          );
+        } finally {
+          setLocationLoading(false);
+        }
+      },
+      (err) => {
+        const errorMessage =
+          err.code === err.PERMISSION_DENIED
+            ? "Location permission denied. Please allow location access."
+            : err.code === err.TIMEOUT
+              ? "Location request timed out. Please try again."
+              : "Unable to access your current location.";
+
+        setLocationError(errorMessage);
+        setLocationLoading(false);
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 30000,
+        maximumAge: 0,
+      }
+    );
+  }
+
+  function handleManualCityChange(value: string) {
+    setAuthCity(value);
+    setLocationInfo(null);
+    setLocationVerified(false);
+    setLocationError("");
+  }
+
+  // LOAD CUSTOMER PROFILE
+  async function loadCustomerProfile() {
+    setProfileLoading(true);
+    setProfileError("");
+    setProfileSuccess("");
+
+    try {
+      const data = await getCustomerProfile();
+
+      setProfile(data);
+      setCustomerName(data.full_name || data.email || "Customer");
+      setCity(data.city || "Hyderabad");
+
+      setAddressLine1(data.address?.line1 || "");
+      setAddressLine2(data.address?.line2 || "");
+      setAddressCity(data.address?.city || data.city || "");
+      setAddressState(data.address?.state || "");
+      setAddressPincode(data.address?.pincode || "");
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error ? err.message : "Unable to load profile.";
+
+      setProfileError(errorMessage);
+
+      if (errorMessage.toLowerCase().includes("session has expired")) {
+        handleLogout();
+      }
+    } finally {
+      setProfileLoading(false);
+    }
+  }
+
+  // OPEN PROFILE
+  async function handleOpenProfile() {
+    setShowProfile(true);
+    setEditingAddress(false);
+    await loadCustomerProfile();
+  }
+
+  // SAVE DELIVERY ADDRESS
+  async function handleSaveAddress(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    setProfileError("");
+    setProfileSuccess("");
+
+    if (
+      !addressLine1.trim() ||
+      !addressCity.trim() ||
+      !addressState.trim() ||
+      !addressPincode.trim()
+    ) {
+      setProfileError("Please complete all required address fields.");
+      return;
+    }
+
+    if (!/^\d{6}$/.test(addressPincode.trim())) {
+      setProfileError("PIN code must contain exactly 6 digits.");
+      return;
+    }
+
+    if (
+      profile?.city &&
+      addressCity.trim().toLowerCase() !== profile.city.trim().toLowerCase()
+    ) {
+      setProfileError(
+        `Delivery city must match your registered city: ${profile.city}.`
+      );
+      return;
+    }
+
+    const address: AddressRequest = {
+      line1: addressLine1.trim(),
+      line2: addressLine2.trim() || null,
+      city: addressCity.trim(),
+      state: addressState.trim(),
+      pincode: addressPincode.trim(),
+    };
+
+    setProfileSaving(true);
+
+    try {
+      const result = await updateDeliveryAddress(address);
+
+      setProfile((previous) =>
+        previous
+          ? {
+              ...previous,
+              address: result.address,
+            }
+          : previous
+      );
+
+      setAddressLine1(result.address.line1);
+      setAddressLine2(result.address.line2 || "");
+      setAddressCity(result.address.city);
+      setAddressState(result.address.state);
+      setAddressPincode(result.address.pincode);
+
+      setEditingAddress(false);
+      setProfileSuccess("Delivery address saved successfully!");
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error ? err.message : "Unable to save address.";
+
+      setProfileError(errorMessage);
+
+      if (errorMessage.toLowerCase().includes("session has expired")) {
+        handleLogout();
+      }
+    } finally {
+      setProfileSaving(false);
+    }
+  }
+
+  // AUTHENTICATION
+  async function handleAuthentication(
+    event: React.FormEvent<HTMLFormElement>
+  ) {
+    event.preventDefault();
+    setAuthError("");
+
+    if (authMode === "register") {
+      if (authPassword !== confirmPassword) {
+        setAuthError("Passwords do not match.");
+        return;
+      }
+
+      if (authPassword.length < 8) {
+        setAuthError("Password must contain at least 8 characters.");
+        return;
+      }
+
+      if (!authName.trim() || !authCity.trim() || !authPhone.trim()) {
+        setAuthError("Please complete all required fields, including your phone number.");
+        return;
+      }
+
+      const normalizedPhone = authPhone.replace(/[\s()-]/g, "");
+      if (!/^\+?[0-9]{10,15}$/.test(normalizedPhone)) {
+        setAuthError("Enter a valid phone number with 10 to 15 digits.");
+        return;
+      }
+    }
+
+    setAuthLoading(true);
+
+    try {
+      if (authMode === "register") {
+        await registerCustomer({
+          full_name: authName.trim(),
+          email: authEmail.trim(),
+          password: authPassword,
+          phone: authPhone.replace(/[\s()-]/g, ""),
+          city: authCity.trim(),
+        });
+      }
+
+      const result = await loginCustomer(
+        authEmail.trim(),
+        authPassword
+      );
+
+      setCustomerName(result.full_name || result.email);
+      setAuthenticated(true);
+      setCity(authCity.trim() || "Hyderabad");
+
+      setAuthPassword("");
+      setConfirmPassword("");
+      setAuthError("");
+
+      const profileData = await getCustomerProfile();
+
+      setProfile(profileData);
+      setCustomerName(
+        profileData.full_name || profileData.email || "Customer"
+      );
+      setCity(profileData.city || "Hyderabad");
+
+      setAddressLine1(profileData.address?.line1 || "");
+      setAddressLine2(profileData.address?.line2 || "");
+      setAddressCity(profileData.address?.city || profileData.city || "");
+      setAddressState(profileData.address?.state || "");
+      setAddressPincode(profileData.address?.pincode || "");
+      void refreshCart();
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : "Authentication failed."
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  // LOGOUT
+  function handleLogout() {
+    stopVoiceOrdering();
+
+    logout();
+    setAuthenticated(false);
+    setAuthMode("login");
+    setAuthName("");
+    setAuthEmail("");
+    setAuthPassword("");
+    setConfirmPassword("");
+    setCustomerName("");
+    setHistory([]);
+    setMessage("");
+    setChatError("");
+    setSelectedRestaurant(null);
+    setDishes([]);
+    setRestaurants([]);
+
+    setProfile(null);
+    setShowProfile(false);
+    setEditingAddress(false);
+  }
+
+  // RESTAURANT SEARCH
+  async function handleSearch() {
+    if (!city.trim()) {
+      setError("Please enter a city.");
+      return;
+    }
+
+    try {
+      setLoading(true);
+      setError("");
+      setSelectedRestaurant(null);
+      setDishes([]);
+
+      const data = await searchRestaurants(city.trim());
+      setRestaurants(data.restaurants);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Search failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // RESTAURANT MENU
+  async function handleViewMenu(restaurant: Restaurant) {
+    try {
+      setMenuLoading(true);
+      setError("");
+      setSelectedRestaurant(restaurant);
+
+      const data = await getRestaurantMenu(restaurant.id);
+      setDishes(data.menu);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Menu loading failed."
+      );
+      setDishes([]);
+    } finally {
+      setMenuLoading(false);
+    }
+  }
+
+  function goBack() {
+    setSelectedRestaurant(null);
+    setDishes([]);
+    setError("");
+  }
+
+  // CUSTOMER CART + CHECKOUT
+
+  async function refreshCart() {
+    try {
+      const latestCart = await getCart();
+      setCart(latestCart);
+      return latestCart;
+    } catch (err) {
+      setCartNotice(
+        err instanceof Error ? err.message : "Unable to load cart."
+      );
+      return null;
+    }
+  }
+
+  async function handleAddDish(dish: Dish) {
+    setCartBusy(true);
+    setCartNotice("");
+
+    try {
+      await addToCart(dish.id, 1);
+
+      // Immediately update the real cart.
+      const latestCart = await getCart();
+      setCart(latestCart);
+
+      setOrderPreview(null);
+      setCartNotice(`${dish.name} added to your cart.`);
+    } catch (err) {
+      setCartNotice(
+        err instanceof Error ? err.message : "Unable to add dish."
+      );
+    } finally {
+      setCartBusy(false);
+    }
+  }
+
+  async function handlePreviewOrder() {
+    setCartBusy(true);
+    setCartNotice("");
+
+    try {
+      const latestCart = await getCart();
+      setCart(latestCart);
+
+      if (!latestCart?.items?.length) {
+        throw new Error("Your cart is empty. Please add food first.");
+      }
+
+      const preview = await previewCartOrder();
+
+      if (!preview.confirmation_id) {
+        throw new Error("Unable to create order confirmation.");
+      }
+
+      setOrderPreview(preview);
+    } catch (err) {
+      setCartNotice(
+        err instanceof Error ? err.message : "Unable to preview order."
+      );
+    } finally {
+      setCartBusy(false);
+    }
+  }
+
+  async function handlePlaceOrder() {
+    if (!orderPreview?.confirmation_id || cartBusy) return;
+
+    setCartBusy(true);
+    setCartNotice("");
+
+    try {
+      const result = await placeCartOrder(
+        orderPreview.confirmation_id
+      );
+
+      const reply = `Order placed successfully! Your order ID is ${result.order_id}.`;
+
+      setOrderPreview(null);
+      setCartNotice(reply);
+
+      setChatMessages((previous) => [
+        ...previous,
+        { role: "assistant", text: reply },
+      ]);
+
+      await refreshCart();
+
+      // Do not speak the order ID.
+      if (voiceConversationRef.current) {
+        speakResponse(
+          "Your order has been placed successfully. You can see your order ID on the screen."
+        );
+      }
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error ? err.message : "Unable to place order.";
+
+      setCartNotice(errorMessage);
+      setOrderPreview(null);
+
+      setChatMessages((previous) => [
+        ...previous,
+        { role: "assistant", text: errorMessage },
+      ]);
+
+      if (voiceConversationRef.current) {
+        speakResponse(errorMessage);
+      }
+    } finally {
+      setCartBusy(false);
+    }
+  }
+
+  function isOrderConfirmation(text: string): boolean {
+    return /^(yes|yeah|yep|okay|ok|sure|confirm|confirmed|go ahead|do it|place it|place this order|place that order|place the order|proceed)$/i.test(
+      text.trim()
+    );
+  }
+
+  function isOrderCancellation(text: string): boolean {
+    return /^(no|nope|cancel|cancel order|don't|do not|stop|not now)$/i.test(
+      text.trim()
+    );
+  }
+
+  function isOrderRequest(text: string): boolean {
+    return /\b(checkout|review my order|place my order|order now|proceed to checkout)\b/i.test(
+      text.trim()
+    );
+  }
+
+  function isViewCartRequest(text: string): boolean {
+    return /\b(show|view|open|check|display|see)\b/i.test(text) &&
+      /\b(cart|basket|bag)\b/i.test(text);
+  }
+
+  function formatOrderPreview(preview: any): string {
+    const items = Array.isArray(preview?.items)
+      ? preview.items
+      : [];
+
+    const itemLines = items.map((item: any) => {
+      const name = item.dish_name || item.name || "Food item";
+      const quantity = item.quantity ?? 1;
+      const price =
+        item.line_total ??
+        item.total ??
+        item.unit_price ??
+        item.price ??
+        0;
+
+      return `${name} x ${quantity} - ₹${price}`;
+    });
+
+    const deliveryFee = Number(
+      preview?.delivery_fee ??
+      preview?.delivery_charge ??
+      0
+    );
+
+    const subtotal = Number(preview?.subtotal ?? 0);
+
+    const total = Number(
+      preview?.total ??
+      preview?.grand_total ??
+      subtotal + deliveryFee
+    );
+
+    return [
+      "Please review your order:",
+      ...itemLines,
+      `Subtotal: ₹${subtotal}`,
+      `Delivery fee: ₹${deliveryFee}`,
+      `Total payable: ₹${total}`,
+      "Should I place this order? Say Yes to confirm or No to cancel.",
+    ].join("\n");
+  }
+  // BASIC VOICE NAVIGATION
+  function handleVoiceNavigation(command: string): boolean {
+    const text = command.toLowerCase().trim();
+
+    if (
+      text.includes("stop voice ordering") ||
+      text.includes("stop listening") ||
+      text === "stop voice"
+    ) {
+      stopVoiceOrdering();
+      return true;
+    }
+
+    if (
+      text.includes("open profile") ||
+      text.includes("show profile")
+    ) {
+      setShowProfile(true);
+      setEditingAddress(false);
+      void loadCustomerProfile();
+
+      const reply = "Opening your profile.";
+
+      setChatMessages((previous) => [
+        ...previous,
+        { role: "assistant", text: reply },
+      ]);
+
+      speakResponse(reply);
+      return true;
+    }
+
+    if (
+      text.includes("close profile") ||
+      text.includes("back to home")
+    ) {
+      setShowProfile(false);
+
+      const reply = "Returning to the home page.";
+
+      setChatMessages((previous) => [
+        ...previous,
+        { role: "assistant", text: reply },
+      ]);
+
+      speakResponse(reply);
+      return true;
+    }
+
+    if (
+      text.includes("show restaurants") ||
+      text.includes("find restaurants")
+    ) {
+      setShowProfile(false);
+      setSelectedRestaurant(null);
+      setDishes([]);
+
+      const reply = "Showing restaurants.";
+
+      setChatMessages((previous) => [
+        ...previous,
+        { role: "assistant", text: reply },
+      ]);
+
+      speakResponse(reply);
+      return true;
+    }
+
+    if (
+      text.includes("go back") ||
+      text.includes("back to restaurants")
+    ) {
+      if (selectedRestaurant) {
+        goBack();
+        speakResponse("Going back to restaurants.");
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  // GENIE CHAT + DIRECT ORDER CONFIRMATION
+  async function handleSendMessage(spokenMessage?: string) {
+    const userMessage = (spokenMessage ?? message).trim();
+
+    if (!userMessage || sendingRef.current) return;
+
+    if (handleVoiceNavigation(userMessage)) {
+      setMessage("");
+      return;
+    }
+
+    const normalized = userMessage.toLowerCase().trim();
+
+    setChatMessages((previous) => [
+      ...previous,
+      { role: "user", text: userMessage },
+    ]);
+
+    setMessage("");
+    setChatError("");
+
+    // VIEW REAL CART
+    if (isViewCartRequest(normalized)) {
+      sendingRef.current = true;
+      setChatLoading(true);
+
+      try {
+        const latestCart = await refreshCart();
+
+        const reply = !latestCart?.items?.length
+          ? "Your cart is empty. Add some delicious food first."
+          : [
+              "Here is your current cart:",
+              ...latestCart.items.map(
+                (item) =>
+                  `${item.dish_name}, quantity ${item.quantity}, ₹${item.line_total}`
+              ),
+              `Subtotal: ₹${latestCart.subtotal}`,
+              "Say review my order when you are ready.",
+            ].join("\n");
+
+        setChatMessages((previous) => [
+          ...previous,
+          { role: "assistant", text: reply },
+        ]);
+
+        if (voiceConversationRef.current) speakResponse(reply);
+      } finally {
+        sendingRef.current = false;
+        setChatLoading(false);
+      }
+
+      return;
+    }
+
+    // CANCEL PENDING PREVIEW
+    if (orderPreview?.confirmation_id && isOrderCancellation(normalized)) {
+      setOrderPreview(null);
+
+      const reply =
+        "Order confirmation cancelled. Your cart has not been changed.";
+
+      setChatMessages((previous) => [
+        ...previous,
+        { role: "assistant", text: reply },
+      ]);
+
+      if (voiceConversationRef.current) speakResponse(reply);
+      return;
+    }
+
+    // CONFIRM PENDING ORDER
+    if (orderPreview?.confirmation_id && isOrderConfirmation(normalized)) {
+      sendingRef.current = true;
+      setChatLoading(true);
+
+      try {
+        await handlePlaceOrder();
+      } finally {
+        sendingRef.current = false;
+        setChatLoading(false);
+      }
+
+      return;
+    }
+
+    // REVIEW ORDER
+    if (!orderPreview?.confirmation_id && isOrderRequest(normalized)) {
+      sendingRef.current = true;
+      setChatLoading(true);
+
+      try {
+        await handlePreviewOrder();
+
+        // Preview is displayed in the cart panel.
+        const reply =
+          "Your order preview is ready. Please check the items and total on the screen, then confirm or cancel.";
+
+        setChatMessages((previous) => [
+          ...previous,
+          { role: "assistant", text: reply },
+        ]);
+
+        if (voiceConversationRef.current) speakResponse(reply);
+      } finally {
+        sendingRef.current = false;
+        setChatLoading(false);
+      }
+
+      return;
+    }
+
+    // NORMAL GENIE CHAT
+    sendingRef.current = true;
+    stopGenieSpeaking();
+    setChatLoading(true);
+
+    let responseText = "";
+    let shouldLogout = false;
+
+    try {
+      const response = await chatWithGenie(userMessage, history);
+
+      setHistory(response.history);
+      responseText = response.reply;
+
+      // Refresh actual cart after Genie uses its tools.
+      await refreshCart();
+
+      setChatMessages((previous) => [
+        ...previous,
+        { role: "assistant", text: response.reply },
+      ]);
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error
+          ? err.message
+          : "Unable to contact Genie.";
+
+      setChatError(errorMessage);
+      responseText = errorMessage;
+
+      if (errorMessage.toLowerCase().includes("session has expired")) {
+        shouldLogout = true;
+      }
+    } finally {
+      sendingRef.current = false;
+      setChatLoading(false);
+    }
+
+    if (shouldLogout) {
+      handleLogout();
+      return;
+    }
+
+    if (voiceConversationRef.current && responseText) {
+      speakResponse(responseText);
+    }
+  }
+
+  function handleChatKeyDown(
+    event: React.KeyboardEvent<HTMLTextAreaElement>
+  ) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void handleSendMessage();
+    }
+  }
+
+  // ROLE SELECTION
+  if (selectedRole === null) {
+    return <RoleSelection onSelectRole={setSelectedRole} />;
+  }
+
+  // RESTAURANT DASHBOARD
+  if (selectedRole === "restaurant") {
+    return <RestaurantDashboard onBack={() => setSelectedRole(null)} />;
+  }
+
+  // DELIVERY DASHBOARD
+  if (selectedRole === "delivery") {
+    return <DeliveryDashboard onBack={() => setSelectedRole(null)} />;
+  }
+
+  // LOGIN AND REGISTRATION SCREEN
+  if (!authenticated) {
+    return (
+      <div className="app auth-background">
+        <header className="navbar">
+          <h2>🍃 Twiggy Genie</h2>
+          <span>AI Food Assistant</span>
+        </header>
+
+        <main className="container">
+          <section className="auth-card">
+            <div className="auth-heading">
+              <div className="auth-logo">🍃</div>
+
+              <h1>
+                {authMode === "login"
+                  ? "Welcome Back!"
+                  : "Create Your Account"}
+              </h1>
+
+              <p>
+                {authMode === "login"
+                  ? "Login to discover delicious food with Twiggy Genie."
+                  : "Join Twiggy Genie and discover your favourite food."}
+              </p>
+            </div>
+
+            <form onSubmit={handleAuthentication}>
+              {authMode === "register" && (
+                <div className="auth-field">
+                  <label htmlFor="auth-name">Full Name</label>
+                  <input
+                    id="auth-name"
+                    type="text"
+                    value={authName}
+                    onChange={(e) => setAuthName(e.target.value)}
+                    placeholder="Enter your full name"
+                    autoComplete="name"
+                    minLength={2}
+                    maxLength={160}
+                    required
+                  />
+                </div>
+              )}
+
+              {authMode === "register" && (
+                <div className="auth-field">
+                  <label htmlFor="auth-phone">Mobile Number</label>
+                  <input
+                    id="auth-phone"
+                    type="tel"
+                    value={authPhone}
+                    onChange={(e) => setAuthPhone(e.target.value)}
+                    placeholder="Enter your mobile number"
+                    autoComplete="tel"
+                    inputMode="tel"
+                    maxLength={18}
+                    required
+                  />
+                  <small>Required for delivery coordination and order updates.</small>
+                </div>
+              )}
+
+              <div className="auth-field">
+                <label htmlFor="auth-email">Email Address</label>
+                <input
+                  id="auth-email"
+                  type="email"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="Enter your email address"
+                  autoComplete="email"
+                  required
+                />
+              </div>
+
+              <div className="auth-field">
+                <label htmlFor="auth-password">Password</label>
+
+                <div className="password-input-wrapper">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? "text" : "password"}
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    autoComplete={
+                      authMode === "login"
+                        ? "current-password"
+                        : "new-password"
+                    }
+                    minLength={authMode === "register" ? 8 : 1}
+                    maxLength={72}
+                    required
+                  />
+
+                  <button
+                    type="button"
+                    className="password-toggle"
+                    onClick={() => setShowPassword(!showPassword)}
+                  >
+                    {showPassword ? "Hide" : "Show"}
+                  </button>
+                </div>
+              </div>
+
+              {authMode === "register" && (
+                <>
+                  <div className="auth-field">
+                    <label htmlFor="confirm-password">
+                      Confirm Password
+                    </label>
+
+                    <div className="password-input-wrapper">
+                      <input
+                        id="confirm-password"
+                        type={showConfirmPassword ? "text" : "password"}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-enter your password"
+                        autoComplete="new-password"
+                        minLength={8}
+                        maxLength={72}
+                        required
+                      />
+
+                      <button
+                        type="button"
+                        className="password-toggle"
+                        onClick={() =>
+                          setShowConfirmPassword(!showConfirmPassword)
+                        }
+                      >
+                        {showConfirmPassword ? "Hide" : "Show"}
+                      </button>
+                    </div>
+
+                    {confirmPassword && (
+                      <small
+                        className={
+                          authPassword === confirmPassword
+                            ? "password-match"
+                            : "password-mismatch"
+                        }
+                      >
+                        {authPassword === confirmPassword
+                          ? "✓ Passwords match"
+                          : "✕ Passwords do not match"}
+                      </small>
+                    )}
+                  </div>
+
+                  <div className="auth-field">
+                    <label htmlFor="auth-city">Delivery City</label>
+
+                    <input
+                      id="auth-city"
+                      type="text"
+                      value={authCity}
+                      onChange={(e) =>
+                        handleManualCityChange(e.target.value)
+                      }
+                      placeholder="Enter your delivery city"
+                      required
+                    />
+
+                    <button
+                      type="button"
+                      className="location-button"
+                      onClick={getCurrentLocation}
+                      disabled={locationLoading}
+                    >
+                      {locationLoading
+                        ? "📍 Detecting location..."
+                        : "📍 Use My Current Location"}
+                    </button>
+
+                    {locationInfo && (
+                      <div className="location-result">
+                        <strong>
+                          {locationVerified
+                            ? "✓ Location detected"
+                            : "⚠ Outside delivery area"}
+                        </strong>
+
+                        <p>Locality: {locationInfo.city}</p>
+                        <p>District: {locationInfo.district}</p>
+                        <p>State: {locationInfo.state}</p>
+
+                        {locationInfo.postcode && (
+                          <p>PIN Code: {locationInfo.postcode}</p>
+                        )}
+
+                        <small>
+                          Location accuracy: approximately{" "}
+                          {Math.round(locationInfo.accuracy)} metres
+                        </small>
+
+                        <small>{locationInfo.address}</small>
+
+                        <div className="map-preview">
+                          <iframe
+                            title="Your selected location"
+                            src={`https://www.openstreetmap.org/export/embed.html?bbox=${locationInfo.longitude - 0.01}%2C${locationInfo.latitude - 0.01}%2C${locationInfo.longitude + 0.01}%2C${locationInfo.latitude + 0.01}&layer=mapnik&marker=${locationInfo.latitude}%2C${locationInfo.longitude}`}
+                            loading="lazy"
+                          />
+                        </div>
+
+                        <a
+                          href={`https://www.openstreetmap.org/?mlat=${locationInfo.latitude}&mlon=${locationInfo.longitude}#map=16/${locationInfo.latitude}/${locationInfo.longitude}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="map-open-link"
+                        >
+                          Open Full Map ↗
+                        </a>
+                      </div>
+                    )}
+
+                    {locationError && (
+                      <p className="location-error" role="alert">
+                        {locationError}
+                      </p>
+                    )}
+
+                    <small className="location-hint">
+                      You can enter a supported delivery city manually.
+                    </small>
+                  </div>
+                </>
+              )}
+
+              {authError && (
+                <p className="error" role="alert">
+                  {authError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                className="auth-submit"
+                disabled={authLoading || locationLoading}
+              >
+                {authLoading
+                  ? "Please wait..."
+                  : authMode === "login"
+                    ? "Login →"
+                    : "Create Account →"}
+              </button>
+            </form>
+
+            <p className="auth-switch">
+              {authMode === "login"
+                ? "Don't have an account? "
+                : "Already have an account? "}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode(
+                    authMode === "login" ? "register" : "login"
+                  );
+                  setAuthError("");
+                  setConfirmPassword("");
+                }}
+              >
+                {authMode === "login" ? "Register" : "Login"}
+              </button>
+            </p>
+          </section>
+        </main>
+      </div>
+    );
+  }
+
+  // MAIN APPLICATION
+  return (
+    <div className="app">
+      <header className="navbar">
+        <h2>🍃 Twiggy Genie</h2>
+
+        <div className="navbar-user">
+          <button type="button" onClick={() => setSelectedRole(null)}>
+            Switch Role
+          </button>
+
+          <span>Welcome, {customerName}</span>
+
+          <button
+            type="button"
+            className="profile-button"
+            onClick={handleOpenProfile}
+          >
+            👤 Profile
+          </button>
+
+          <button type="button" onClick={handleLogout}>
+            Logout
+          </button>
+        </div>
+      </header>
+
+      <main className="container">
+        {/* CUSTOMER PROFILE */}
+        {showProfile && (
+          <section className="search-box profile-section">
+            <div className="profile-header">
+              <div>
+                <h2>👤 My Profile</h2>
+                <p>Manage your account and delivery address.</p>
+              </div>
+
+              <button
+                type="button"
+                className="back-button"
+                onClick={() => {
+                  setShowProfile(false);
+                  setProfileError("");
+                  setProfileSuccess("");
+                  setEditingAddress(false);
+                }}
+              >
+                ✕ Close
+              </button>
+            </div>
+
+            {profileLoading ? (
+              <p className="empty">Loading your profile...</p>
+            ) : (
+              <>
+                {profileError && (
+                  <p className="error" role="alert">
+                    {profileError}
+                  </p>
+                )}
+
+                {profileSuccess && (
+                  <p className="profile-success" role="status">
+                    ✓ {profileSuccess}
+                  </p>
+                )}
+
+                {profile && (
+                  <>
+                    <div className="profile-details">
+                      <h3>Personal Information</h3>
+
+                      <div className="profile-detail-row">
+                        <strong>Full Name</strong>
+                        <span>{profile.full_name || "Not available"}</span>
+                      </div>
+
+                      <div className="profile-detail-row">
+                        <strong>Email</strong>
+                        <span>{profile.email || "Not available"}</span>
+                      </div>
+
+                      <div className="profile-detail-row">
+                        <strong>Registered City</strong>
+                        <span>{profile.city}</span>
+                      </div>
+
+                      <div className="profile-detail-row">
+                        <strong>Food Preference</strong>
+                        <span>{profile.diet}</span>
+                      </div>
+
+                      <div className="profile-detail-row">
+                        <strong>Budget</strong>
+                        <span>₹{profile.budget}</span>
+                      </div>
+                    </div>
+
+                    <div className="profile-address">
+                      <div className="profile-address-heading">
+                        <div>
+                          <h3>📍 Delivery Address</h3>
+                          <p>
+                            Save your address to reuse it during checkout.
+                          </p>
+                        </div>
+
+                        {!editingAddress && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddressLine1(profile.address?.line1 || "");
+                              setAddressLine2(profile.address?.line2 || "");
+                              setAddressCity(
+                                profile.address?.city || profile.city
+                              );
+                              setAddressState(profile.address?.state || "");
+                              setAddressPincode(
+                                profile.address?.pincode || ""
+                              );
+
+                              setEditingAddress(true);
+                              setProfileError("");
+                              setProfileSuccess("");
+                            }}
+                          >
+                            {profile.address
+                              ? "✏️ Edit Address"
+                              : "+ Add Address"}
+                          </button>
+                        )}
+                      </div>
+
+                      {!editingAddress ? (
+                        profile.address ? (
+                          <div className="saved-address">
+                            <p>{profile.address.line1}</p>
+
+                            {profile.address.line2 && (
+                              <p>{profile.address.line2}</p>
+                            )}
+
+                            <p>
+                              {profile.address.city},{" "}
+                              {profile.address.state}
+                            </p>
+
+                            <p>PIN: {profile.address.pincode}</p>
+
+                            <span className="address-saved-label">
+                              ✓ Address saved
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="empty-address">
+                            <p>You haven't added a delivery address yet.</p>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAddressCity(profile.city);
+                                setEditingAddress(true);
+                              }}
+                            >
+                              Add Delivery Address
+                            </button>
+                          </div>
+                        )
+                      ) : (
+                        <form
+                          className="address-form"
+                          onSubmit={handleSaveAddress}
+                        >
+                          <div className="auth-field">
+                            <label htmlFor="address-line1">
+                              House / Flat / Street Address *
+                            </label>
+
+                            <input
+                              id="address-line1"
+                              type="text"
+                              value={addressLine1}
+                              onChange={(e) =>
+                                setAddressLine1(e.target.value)
+                              }
+                              placeholder="House number, street name"
+                              maxLength={250}
+                              required
+                            />
+                          </div>
+
+                          <div className="auth-field">
+                            <label htmlFor="address-line2">
+                              Area / Landmark (Optional)
+                            </label>
+
+                            <input
+                              id="address-line2"
+                              type="text"
+                              value={addressLine2}
+                              onChange={(e) =>
+                                setAddressLine2(e.target.value)
+                              }
+                              placeholder="Area, landmark"
+                              maxLength={250}
+                            />
+                          </div>
+
+                          <div className="address-grid">
+                            <div className="auth-field">
+                              <label htmlFor="address-city">City *</label>
+
+                              <input
+                                id="address-city"
+                                type="text"
+                                value={addressCity}
+                                onChange={(e) =>
+                                  setAddressCity(e.target.value)
+                                }
+                                placeholder="City"
+                                required
+                              />
+                            </div>
+
+                            <div className="auth-field">
+                              <label htmlFor="address-state">State *</label>
+
+                              <input
+                                id="address-state"
+                                type="text"
+                                value={addressState}
+                                onChange={(e) =>
+                                  setAddressState(e.target.value)
+                                }
+                                placeholder="State"
+                                required
+                              />
+                            </div>
+                          </div>
+
+                          <div className="auth-field">
+                            <label htmlFor="address-pincode">
+                              PIN Code *
+                            </label>
+
+                            <input
+                              id="address-pincode"
+                              type="text"
+                              inputMode="numeric"
+                              value={addressPincode}
+                              onChange={(e) =>
+                                setAddressPincode(
+                                  e.target.value.replace(/\D/g, "").slice(0, 6)
+                                )
+                              }
+                              placeholder="6-digit PIN code"
+                              maxLength={6}
+                              required
+                            />
+                          </div>
+
+                          <p className="address-city-note">
+                            Your delivery city must match your registered
+                            city: <strong>{profile.city}</strong>.
+                          </p>
+
+                          <div className="address-actions">
+                            <button type="submit" disabled={profileSaving}>
+                              {profileSaving
+                                ? "Saving..."
+                                : "💾 Save Address"}
+                            </button>
+
+                            <button
+                              type="button"
+                              className="cancel-button"
+                              onClick={() => {
+                                setEditingAddress(false);
+                                setProfileError("");
+                                setAddressLine1(
+                                  profile.address?.line1 || ""
+                                );
+                                setAddressLine2(
+                                  profile.address?.line2 || ""
+                                );
+                                setAddressCity(
+                                  profile.address?.city || profile.city
+                                );
+                                setAddressState(
+                                  profile.address?.state || ""
+                                );
+                                setAddressPincode(
+                                  profile.address?.pincode || ""
+                                );
+                              }}
+                              disabled={profileSaving}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
+        {/* GENIE CHAT AND RESTAURANTS */}
+        {!showProfile && (
+          <>
+            <section className={`search-box genie-chat ${chatExpanded ? "expanded" : "compact"}`}>
+              <div className="genie-heading"><div><span className="eyebrow">YOUR AI FOOD COMPANION</span><h2>🤖 Twiggy Genie</h2><p>Tell Genie what you feel like eating. Browse and order anytime.</p></div><button type="button" className="chat-toggle" onClick={() => setChatExpanded(v => !v)}>{chatExpanded ? "Minimize chat" : "Open chat"}</button></div>
+              {chatExpanded && <>
+
+              <p>
+                Find food, explore menus, add dishes to your cart
+                and check your cart using natural language.
+              </p>
+
+              <div className="chat-window" aria-live="polite">
+                {chatMessages.map((chat, index) => (
+                  <div
+                    key={index}
+                    className={`chat-message ${chat.role}`}
+                  >
+                    <strong>
+                      {chat.role === "assistant" ? "Genie" : "You"}
+                    </strong>
+
+                    <p>{chat.text}</p>
+                  </div>
+                ))}
+
+                {chatLoading && (
+                  <div className="chat-message assistant">
+                    <strong>Genie</strong>
+                    <p>Thinking...</p>
+                  </div>
+                )}
+              </div>
+
+              {chatError && (
+                <p className="error" role="alert">
+                  {chatError}
+                </p>
+              )}
+
+              <div className="chat-input-area">
+                <textarea
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  onKeyDown={handleChatKeyDown}
+                  placeholder="Example: Find veg biryani under ₹250..."
+                  rows={2}
+                  disabled={chatLoading}
+                />
+
+                <button
+                  type="button"
+                  className="voice-button"
+                  onClick={startVoiceOrdering}
+                  disabled={voiceConversation || chatLoading}
+                >
+                  🎙️ Start Hands-Free
+                </button>
+
+                <button
+                  type="button"
+                  className="voice-button"
+                  onClick={stopVoiceOrdering}
+                  disabled={!voiceConversation}
+                >
+                  🛑 End Voice Session
+                </button>
+
+                <button
+                  type="button"
+                  className="voice-button"
+                  onClick={startVoiceRecognition}
+                  disabled={chatLoading || voiceConversation}
+                >
+                  🎤 Speak Once
+                </button>
+
+                <button
+                  type="button"
+                  className="voice-button stop-speaking-button"
+                  onClick={stopGenieSpeaking}
+                >
+                  🔇 Interrupt Genie
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSendMessage()}
+                  disabled={chatLoading || !message.trim()}
+                >
+                  {chatLoading ? "Sending..." : "Send"}
+                </button>
+              </div>
+
+              <div className="voice-settings">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={voiceEnabled}
+                    onChange={(e) => {
+                      setVoiceEnabled(e.target.checked);
+
+                      if (!e.target.checked) {
+                        stopGenieSpeaking();
+                      }
+                    }}
+                  />
+                  🔊 Genie voice responses
+                </label>
+
+                {voiceConversation && (
+                  <small className="voice-status">
+                    Hands-free voice ordering is active.
+                  </small>
+                )}
+
+                {isListening && (
+                  <small className="voice-status">
+                    🎙️ Listening — speak anytime, even while Genie is talking.
+                  </small>
+                )}
+
+                {isSpeaking && (
+                  <small className="voice-status">
+                    🔊 Genie is speaking...
+                  </small>
+                )}
+              </div>
+
+              {voiceError && (
+                <p className="error" role="alert">
+                  {voiceError}
+                </p>
+              )}
+
+              <small>
+                Press Enter to send. Shift + Enter for a new line.
+              </small></>}
+            </section>
+
+            {/* RESTAURANT SEARCH */}
+            {!selectedRestaurant ? (
+              <>
+                <section className="welcome">
+                  <span className="welcome-tag">
+                    YOUR SMART FOOD COMPANION
+                  </span>
+
+                  <h1>What would you like to eat today?</h1>
+
+                  <p>
+                    Discover restaurants and explore delicious food near you.
+                  </p>
+                </section>
+
+                <section className="search-box">
+                  <h2>🍽️ Find Restaurants</h2>
+
+                  <div className="search-area">
+                    <input
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                      placeholder="Enter your city"
+                    />
+
+                    <button onClick={handleSearch} disabled={loading}>
+                      {loading ? "Searching..." : "Search Restaurants"}
+                    </button>
+                  </div>
+                </section>
+
+                {error && <p className="error">{error}</p>}
+
+                <section className="restaurants-section">
+                  <div className="section-heading">
+                    <div>
+                      <h2>Restaurants in {city}</h2>
+                      <p>Choose a restaurant to explore its menu.</p>
+                    </div>
+
+                    <span className="count">
+                      {restaurants.length} Restaurants
+                    </span>
+                  </div>
+
+                  <div className="restaurant-grid">
+                    {restaurants.map((restaurant) => (
+                      <article
+                        className="restaurant-card"
+                        key={restaurant.id}
+                      >
+                        <div className="restaurant-icon">🍴</div>
+
+                        <div className="restaurant-info">
+                          <h3>{restaurant.name}</h3>
+                          <p>{restaurant.cuisine}</p>
+                        </div>
+
+                        <div className="restaurant-details">
+                          <span>⭐ {restaurant.rating}</span>
+                          <span>📍 {restaurant.city}</span>
+                          <span>Price band: {restaurant.price_band}</span>
+                        </div>
+
+                        <div className="restaurant-footer">
+                          <span
+                            className={
+                              restaurant.is_open ? "open" : "closed"
+                            }
+                          >
+                            {restaurant.is_open ? "● Open" : "● Closed"}
+                          </span>
+
+                          <button
+                            onClick={() => handleViewMenu(restaurant)}
+                            disabled={menuLoading}
+                          >
+                            View Menu →
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+
+                  {!loading && restaurants.length === 0 && (
+                    <p className="empty">
+                      Search for a city to discover restaurants.
+                    </p>
+                  )}
+                </section>
+              </>
+            ) : (
+              <section className="menu-page">
+                <button className="back-button" onClick={goBack}>
+                  ← Back to Restaurants
+                </button>
+
+                <div className="menu-header">
+                  <span className="menu-tag">RESTAURANT MENU</span>
+
+                  <h1>{selectedRestaurant.name}</h1>
+
+                  <p>
+                    {selectedRestaurant.cuisine} ·{" "}
+                    {selectedRestaurant.city} · ⭐{" "}
+                    {selectedRestaurant.rating}
+                  </p>
+
+                  <span
+                    className={
+                      selectedRestaurant.is_open ? "open" : "closed"
+                    }
+                  >
+                    {selectedRestaurant.is_open
+                      ? "● Open now"
+                      : "● Closed"}
+                  </span>
+                </div>
+
+                <div className="menu-title">
+                  <div>
+                    <h2>Explore the Menu</h2>
+                    <p>Find something delicious for yourself.</p>
+                  </div>
+
+                  <span className="count">{dishes.length} Items</span>
+                </div>
+
+                {error && <p className="error">{error}</p>}
+
+                {menuLoading ? (
+                  <p className="empty">Loading delicious food...</p>
+                ) : (
+                  <div className="dish-grid">
+                    {dishes.map((dish, index) => (
+                      <article className="dish-card" key={dish.id}>
+                        <div className="dish-image" style={{ backgroundImage: `url(${dish.image_url || foodPhoto(dish.name)})` }}><span className="dish-photo-tag">{dish.veg_type}</span></div>
+
+                        <div className="dish-content">
+                          <div className="dish-top">
+                            <span
+                              className={
+                                dish.veg_type.toLowerCase() === "veg"
+                                  ? "veg-label"
+                                  : "nonveg-label"
+                              }
+                            >
+                              ● {dish.veg_type}
+                            </span>
+
+                            <span className="dish-rating">
+                              ⭐ {dish.rating}
+                            </span>
+                          </div>
+
+                          <h3>{dish.name}</h3>
+
+                          <div className="dish-details">
+                            <span>
+                              🌶️ Spice level: {dish.spice_level}
+                            </span>
+
+                            <span>⏱️ {dish.prep_minutes} min</span>
+
+                            <span>
+                              {dish.jain_friendly
+                                ? "🌿 Jain friendly"
+                                : "Jain friendly: No"}
+                            </span>
+                          </div>
+
+                          <p className="allergens">
+                            Allergens:{" "}
+                            {dish.allergens?.length
+                              ? dish.allergens.join(", ")
+                              : "None listed"}
+                          </p>
+
+                          <div className="dish-footer">
+                            <strong>₹{dish.price}</strong>
+                            <button type="button" className="add-cart-button" onClick={() => void handleAddDish(dish)} disabled={cartBusy || !selectedRestaurant.is_open}>+ Add</button>
+                          </div>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+
+                {!menuLoading && dishes.length === 0 && !error && (
+                  <p className="empty">No dishes available.</p>
+                )}
+              </section>
+            )}
+            <aside className="cart-panel">
+              <div className="cart-panel-heading"><div><span className="eyebrow">YOUR ORDER</span><h2>Shopping cart</h2></div><span className="cart-count">{cart?.items?.reduce((n, item) => n + item.quantity, 0) || 0}</span></div>
+              {!cart?.items?.length ? <div className="cart-empty"><span>🛍️</span><strong>Your cart is empty</strong><p>Add a dish from any restaurant to get started.</p></div> : <><div className="cart-lines">{cart.items.map(item => <div className="cart-line" key={item.dish_id}><div><strong>{item.dish_name}</strong><small>Qty {item.quantity} × ₹{item.unit_price}</small></div><b>₹{item.line_total}</b></div>)}</div><div className="cart-total"><span>Subtotal</span><strong>₹{cart.subtotal}</strong></div><button className="checkout-button" type="button" onClick={() => void handlePreviewOrder()} disabled={cartBusy}>Review order →</button></>}
+              {cartNotice && <p className="cart-notice" role="status">{cartNotice}</p>}
+              {orderPreview && (
+              <div className="order-preview">
+                <h3>Review Your Order</h3>
+
+                <div className="preview-items">
+                  {orderPreview.items?.map((item: any, index: number) => (
+                    <div className="cart-line" key={item.dish_id || index}>
+                      <div>
+                        <strong>{item.dish_name || item.name}</strong>
+                        <small>
+                          Quantity: {item.quantity}
+                        </small>
+                      </div>
+
+                      <b>₹{item.line_total ?? item.total ?? item.unit_price}</b>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="cart-total">
+                  <span>Subtotal</span>
+                  <strong>₹{orderPreview.subtotal}</strong>
+                </div>
+
+                <div className="cart-total">
+                  <span>Delivery fee</span>
+                  <strong>
+                    ₹{orderPreview.delivery_fee ?? orderPreview.delivery_charge ?? 0}
+                  </strong>
+                </div>
+
+                <div className="cart-total preview-grand-total">
+                  <span>Total payable</span>
+                  <strong>
+                    ₹{
+                      orderPreview.total ??
+                      orderPreview.grand_total ??
+                      Number(orderPreview.subtotal || 0) +
+                        Number(orderPreview.delivery_fee ?? orderPreview.delivery_charge ?? 0)
+                    }
+                  </strong>
+                </div>
+
+                <p className="preview-expiry">
+                  Please confirm your order before the confirmation expires.
+                </p>
+
+                <button
+                  type="button"
+                  className="checkout-button"
+                  onClick={() => void handlePlaceOrder()}
+                  disabled={cartBusy}
+                >
+                  {cartBusy ? "Processing..." : "Confirm & Place Order"}
+                </button>
+
+                <button
+                  type="button"
+                  className="cancel-preview"
+                  onClick={() => setOrderPreview(null)}
+                  disabled={cartBusy}
+                >
+                  Cancel Order
+                </button>
+              </div>
+            )}
+            </aside>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+export default App;
