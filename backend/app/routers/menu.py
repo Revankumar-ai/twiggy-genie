@@ -48,7 +48,8 @@ def get_restaurant_menu(
         )
 
     dishes = db.query(Dish).filter(
-        Dish.restaurant_id == restaurant_id
+        Dish.restaurant_id == restaurant_id,
+        Dish.is_available.is_(True)
     ).order_by(Dish.name).all()
 
     return {
@@ -71,7 +72,7 @@ def get_restaurant_menu(
                 "price": dish.price,
                 "prep_minutes": dish.prep_minutes,
                 "rating": dish.rating,
-                "image_url": dish_image_url(dish.name)
+                "image_url": dish.image_url
             }
             for dish in dishes
         ]

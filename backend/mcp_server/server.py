@@ -191,13 +191,23 @@ def get_menu(restaurant_id: str) -> dict:
             raise ValueError("Restaurant not found in your city")
 
         dishes = db.query(Dish).filter(
-            Dish.restaurant_id == restaurant_id
+            Dish.restaurant_id == restaurant_id,
+            Dish.is_available == True
         ).all()
+
+        safe_dishes = []
+
+        for dish in dishes:
+            try:
+                check_dietary_rules(user, dish)
+                safe_dishes.append(dish)
+            except Exception:
+                continue
 
         return {
             "restaurant_id": restaurant.id,
             "restaurant_name": restaurant.name,
-            "count": len(dishes),
+            "count": len(safe_dishes),
             "menu": [
                 {
                     "dish_id": dish.id,
@@ -209,7 +219,7 @@ def get_menu(restaurant_id: str) -> dict:
                     "prep_minutes": dish.prep_minutes,
                     "allergens": dish.allergens
                 }
-                for dish in dishes
+                for dish in safe_dishes
             ]
         }
 
@@ -255,7 +265,7 @@ def add_to_cart(dish_id: str, quantity: int = 1) -> dict:
         ).first()
 
         if not dish:
-            raise ValueError("Dish not found")
+            raise ValueError("This dish is currently unavailable.")
 
         restaurant = db.query(Restaurant).filter(
             Restaurant.id == dish.restaurant_id

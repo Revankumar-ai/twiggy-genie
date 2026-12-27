@@ -4,6 +4,7 @@ import logging
 import sys
 from pathlib import Path
 
+from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field, EmailStr
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from passlib.context import CryptContext
+from app.routers.payments import router as payments_router
 
 from app.config import settings
 from app.database import engine, get_db
@@ -20,6 +22,7 @@ from app.models.models import (
     Restaurant,
     DeliveryAssignment,
     DeliveryPartner,
+    Payment,
 )
 
 from app.auth import get_current_user, bearer_scheme
@@ -54,9 +57,22 @@ app = FastAPI(
     version="0.1.0"
 )
 
+UPLOAD_DIR = Path(__file__).resolve().parents[1] / "uploads"
+
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+app.mount(
+    "/uploads",
+    StaticFiles(directory=str(UPLOAD_DIR)),
+    name="uploads"
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -88,6 +104,7 @@ def root():
 app.include_router(restaurants_router)
 app.include_router(menu_router)
 app.include_router(cart_router)
+app.include_router(payments_router)
 app.include_router(restaurant_auth_router)
 app.include_router(restaurant_manage_router)
 app.include_router(delivery_auth_router)
@@ -109,6 +126,7 @@ class CustomerRegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=72)
     full_name: str = Field(min_length=2, max_length=160)
+    phone: str = Field(min_length=10, max_length=20)
     city: str
 
 
@@ -123,6 +141,8 @@ class AddressRequest(BaseModel):
     city: str
     state: str
     pincode: str
+    latitude: float | None = None
+    longitude: float | None = None
 
 
 class ChatRequest(BaseModel):
@@ -157,10 +177,11 @@ def register_customer(
     email = str(request.email).strip().lower()
 
     if not request.city.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="City cannot be empty."
-        )
+        raise HTTPException(status_code=400, detail="City cannot be empty.")
+
+    phone = "".join(ch for ch in request.phone if ch not in " ()-")
+    if not phone.lstrip("+").isdigit() or not 10 <= len(phone.lstrip("+")) <= 15:
+        raise HTTPException(status_code=400, detail="Enter a valid phone number with 10 to 15 digits.")
 
     existing_user = db.query(User).filter(
         User.email == email
@@ -176,6 +197,7 @@ def register_customer(
         email=email,
         password_hash=pwd_context.hash(request.password),
         full_name=request.full_name.strip(),
+        phone=phone,
         api_token=secrets.token_urlsafe(32),
         diet="nonveg",
         allergens=[],
@@ -200,7 +222,8 @@ def register_customer(
         "message": "Registration successful.",
         "user_id": user.id,
         "full_name": user.full_name,
-        "email": user.email
+        "email": user.email,
+        "phone": user.phone
     }
 
 
@@ -333,6 +356,7 @@ def get_my_profile(
         "user_id": current_user.id,
         "email": current_user.email,
         "full_name": current_user.full_name,
+        "phone": current_user.phone,
         "diet": current_user.diet,
         "allergens": current_user.allergens,
         "city": current_user.city,
@@ -389,6 +413,8 @@ def update_address(
         "city": request.city.strip(),
         "state": request.state.strip(),
         "pincode": request.pincode.strip(),
+        "latitude": request.latitude,
+        "longitude": request.longitude,
     }
 
     db.commit()
@@ -446,6 +472,11 @@ def build_customer_order_response(order, db: Session):
         Restaurant.id == order.restaurant_id
     ).first() if order.restaurant_id else None
 
+    # GET PAYMENT DETAILS
+    payment = db.query(Payment).filter(
+        Payment.order_id == order.id
+    ).first()
+
     assignment = db.query(DeliveryAssignment).filter(
         DeliveryAssignment.order_id == order.id
     ).first()
@@ -463,6 +494,16 @@ def build_customer_order_response(order, db: Session):
         "subtotal": order.subtotal,
         "delivery_fee": order.delivery_fee,
         "total": order.total,
+
+        # PAYMENT DETAILS
+        "payment": {
+            "method": payment.method,
+            "status": payment.status,
+            "provider": payment.provider,
+            "amount_paise": payment.amount_paise,
+            "razorpay_payment_id": payment.razorpay_payment_id,
+        } if payment else None,
+
         "delivery_address": order.delivery_address,
         "created_at": (
             order.created_at.isoformat()
@@ -503,7 +544,6 @@ def build_customer_order_response(order, db: Session):
             ),
         } if assignment else None,
     }
-
 
 @app.get("/api/orders")
 def get_customer_orders(

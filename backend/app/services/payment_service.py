@@ -170,3 +170,42 @@ def verify_webhook_signature(
         expected_signature,
         received_signature,
     )
+
+def fetch_razorpay_payment(payment_id: str) -> dict[str, Any]:
+    """Fetch payment details directly from Razorpay."""
+
+    key_id, key_secret = require_razorpay_config()
+
+    if not payment_id:
+        raise ValueError("Payment ID is required.")
+
+    try:
+        response = httpx.get(
+            f"https://api.razorpay.com/v1/payments/{payment_id}",
+            auth=(key_id, key_secret),
+            timeout=20.0,
+        )
+        response.raise_for_status()
+        result = response.json()
+
+    except httpx.HTTPStatusError as exc:
+        raise PaymentGatewayError(
+            f"Could not verify payment with Razorpay (HTTP {exc.response.status_code})."
+        ) from exc
+
+    except httpx.RequestError as exc:
+        raise PaymentGatewayError(
+            "Could not connect to Razorpay to verify payment."
+        ) from exc
+
+    except ValueError as exc:
+        raise PaymentGatewayError(
+            "Razorpay returned an invalid payment response."
+        ) from exc
+
+    if not isinstance(result, dict) or not result.get("id"):
+        raise PaymentGatewayError(
+            "Razorpay returned unexpected payment details."
+        )
+
+    return result

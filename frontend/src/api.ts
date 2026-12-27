@@ -109,6 +109,7 @@ export interface Restaurant {
   rating: number;
   is_open: boolean;
   price_band: string | number;
+  image_url?: string | null;
 }
 
 export interface RestaurantSearchResponse {
@@ -165,10 +166,12 @@ export interface LoginResponse {
 
 export interface DeliveryAddress {
   line1: string;
-  line2: string | null;
+  line2?: string | null;
   city: string;
   state: string;
   pincode: string;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 export interface CustomerProfile {
@@ -189,6 +192,8 @@ export interface AddressRequest {
   city: string;
   state: string;
   pincode: string;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 // ==========================================
@@ -593,6 +598,42 @@ export function logoutDeliveryPartner(): void {
   removeToken("delivery");
 }
 
+export interface DeliveryEarning {
+  order_id: string;
+  distance_km: number;
+  base_pay: number;
+  distance_pay: number;
+  peak_bonus: number;
+  surge_bonus: number;
+  incentive: number;
+  tip: number;
+  total: number;
+  payout_status: string;
+  created_at: string;
+}
+
+export interface DeliveryEarningsResponse {
+  total_earnings: number;
+  pending_earnings: number;
+  paid_earnings: number;
+
+  today_earnings: number;
+  weekly_earnings: number;
+
+  today_deliveries: number;
+  weekly_deliveries: number;
+
+  completed_deliveries: number;
+  earnings: DeliveryEarning[];
+}
+
+export async function getDeliveryEarnings(): Promise<DeliveryEarningsResponse> {
+  return apiRequest(
+    "/api/delivery/earnings",
+    {},
+    "delivery"
+  );
+}
 // ==========================================
 // DELIVERY PARTNER ORDER MANAGEMENT
 // ==========================================
@@ -650,6 +691,14 @@ export async function pickupDeliveryOrder(orderId: string) {
 export async function completeDeliveryOrder(orderId: string) {
   return apiRequest(
     `/api/delivery/orders/${encodeURIComponent(orderId)}/deliver`,
+    { method: "POST" },
+    "delivery"
+  );
+}
+
+export async function collectCODPayment(orderId: string) {
+  return apiRequest(
+    `/api/delivery/orders/${encodeURIComponent(orderId)}/cash-collected`,
     { method: "POST" },
     "delivery"
   );
@@ -727,20 +776,75 @@ export async function getCustomerOrder(
   );
 }
 
+export async function cancelOrder(orderId: string) {
+  return apiRequest(
+    `/api/cart/orders/${encodeURIComponent(orderId)}/cancel`,
+    {
+      method: "POST",
+    },
+    "customer"
+  );
+}
 
 // ==========================================
 // CUSTOMER CART + CHECKOUT
 // ==========================================
 export interface CartItem {
-  dish_id: string; dish_name: string; quantity: number; unit_price: number; line_total: number;
+  dish_id: string; dish_name: string; quantity: number; unit_price: number; line_total: number; is_available?: boolean;
 }
 export interface CartResponse {
   cart_id?: string; restaurant_id?: string | null; items: CartItem[]; subtotal: number; message?: string;
 }
 export interface CartPreviewResponse extends CartResponse { confirmation_id: string; expires_at: string; requires_confirmation: boolean; }
-export interface PlaceCartOrderResponse { message: string; order_id: string; status: string; subtotal: number; delivery_fee: number; total: number; items: CartItem[]; }
+export interface PlaceCartOrderResponse {
+  message: string;
+  order_id: string;
+  status: string;
+  subtotal: number;
+  delivery_fee: number;
+  total: number;
+
+  payment: {
+    method: "RAZORPAY" | "COD";
+    status: string;
+    amount: number;
+    currency: string;
+    message?: string;
+    razorpay_key_id?: string;
+    razorpay_order_id?: string;
+    payment_id?: string;
+  };
+
+  items: CartItem[];
+}
 export async function getCart(): Promise<CartResponse> {
   return apiRequest<CartResponse>("/api/cart", {}, "customer");
+}
+export async function updateCartQuantity(dishId: string, quantity: number) {
+  return apiRequest(
+    `/api/cart/items/${encodeURIComponent(dishId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ quantity }),
+    },
+    "customer"
+  );
+}
+
+export async function removeCartItem(dishId: string) {
+  return apiRequest(
+    `/api/cart/items/${encodeURIComponent(dishId)}`,
+    { method: "DELETE" },
+    "customer"
+  );
+}
+
+export async function clearCart() {
+  return apiRequest(
+    "/api/cart/clear",
+    { method: "DELETE" },
+    "customer"
+  );
 }
 export async function addToCart(dishId: string, quantity = 1): Promise<{message: string}> {
   return apiRequest("/api/cart/add", { method: "POST", body: JSON.stringify({ dish_id: dishId, quantity }) }, "customer");
@@ -748,8 +852,23 @@ export async function addToCart(dishId: string, quantity = 1): Promise<{message:
 export async function previewCartOrder(): Promise<CartPreviewResponse> {
   return apiRequest("/api/cart/preview", { method: "POST" }, "customer");
 }
-export async function placeCartOrder(confirmationId: string): Promise<PlaceCartOrderResponse> {
-  return apiRequest("/api/cart/place-order", { method: "POST", body: JSON.stringify({ confirmation_id: confirmationId }) }, "customer");
+export type PaymentMethod = "RAZORPAY" | "COD";
+
+export async function placeCartOrder(
+  confirmationId: string,
+  paymentMethod: PaymentMethod = "RAZORPAY"
+): Promise<PlaceCartOrderResponse> {
+  return apiRequest(
+    "/api/cart/place-order",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        confirmation_id: confirmationId,
+        payment_method: paymentMethod,
+      }),
+    },
+    "customer"
+  );
 }
 export async function trackCartOrder(orderId: string): Promise<CustomerOrder> {
   return apiRequest(`/api/cart/orders/${encodeURIComponent(orderId)}/track`, {}, "customer");
@@ -799,4 +918,81 @@ export async function loginRestaurantDemo(
   return data;
 }
 
+
+export async function getManagedRestaurantMenu() {
+  return apiRequest("/api/restaurant/manage/menu", {}, "restaurant");
+}
+
+export async function uploadRestaurantDishImage(
+  dishId: string,
+  file: File
+) {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  return apiRequest(
+    `/api/restaurant/manage/menu/${encodeURIComponent(dishId)}/image`,
+    {
+      method: "POST",
+      body: formData,
+    },
+    "restaurant"
+  );
+}
+export async function addRestaurantDish(data: {
+  name: string;
+  description: string;
+  image_url?: string | null;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  price: number;
+  prep_minutes: number;
+}) {
+  return apiRequest(
+    "/api/restaurant/manage/menu",
+    {
+      method: "POST",
+      body: JSON.stringify(data),
+    },
+    "restaurant"
+  );
+}
+
+export async function updateRestaurantDish(
+  dishId: string,
+  data: Record<string, unknown>
+) {
+  return apiRequest(
+    `/api/restaurant/manage/menu/${encodeURIComponent(dishId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(data),
+    },
+    "restaurant"
+  );
+}
+
+export async function deleteRestaurantDish(dishId: string) {
+  return apiRequest(
+    `/api/restaurant/manage/menu/${encodeURIComponent(dishId)}`,
+    { method: "DELETE" },
+    "restaurant"
+  );
+}
+
+export async function updateRestaurantDishAvailability(
+  dishId: string,
+  isAvailable: boolean
+) {
+  return apiRequest(
+    `/api/restaurant/manage/menu/${encodeURIComponent(dishId)}/availability`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ is_available: isAvailable }),
+    },
+    "restaurant"
+  );
+}
 

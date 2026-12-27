@@ -76,6 +76,7 @@ class Restaurant(Base):
     orders: Mapped[list["Order"]] = relationship(back_populates="restaurant")
 
 
+
 class Dish(Base):
     __tablename__ = "dishes"
 
@@ -84,15 +85,19 @@ class Dish(Base):
         ForeignKey("restaurants.id", ondelete="CASCADE"), index=True
     )
     name: Mapped[str] = mapped_column(String(180), nullable=False, index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    image_url: Mapped[str | None] = mapped_column(String(1000), nullable=True, default=None)
     veg_type: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     jain_friendly: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     spice_level: Mapped[int] = mapped_column(Integer, nullable=False)
     allergens: Mapped[list] = mapped_column(JSON, default=list)
     price: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     prep_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
-    rating: Mapped[float] = mapped_column(Float, nullable=False)
+    rating: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    is_available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     restaurant: Mapped["Restaurant"] = relationship(back_populates="dishes")
+
 
 
 class Cart(Base):
@@ -171,7 +176,23 @@ class Order(Base):
 
     status: Mapped[str] = mapped_column(String(30), default="PLACED", index=True)
     subtotal: Mapped[int] = mapped_column(Integer, nullable=False)
-    delivery_fee: Mapped[int] = mapped_column(Integer, default=0)
+
+    delivery_fee: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    commission_rate: Mapped[float] = mapped_column(
+        Float, nullable=False, default=10.0
+    )
+
+    commission_amount: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    restaurant_earning: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
     total: Mapped[int] = mapped_column(Integer, nullable=False)
     delivery_address: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -301,6 +322,72 @@ class DeliveryAssignment(Base):
     order: Mapped["Order"] = relationship(back_populates="delivery_assignment")
     partner: Mapped["DeliveryPartner"] = relationship(
         back_populates="assignments"
+    )
+
+class DeliveryEarning(Base):
+    __tablename__ = "delivery_earnings"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=new_id
+    )
+
+    assignment_id: Mapped[str] = mapped_column(
+        ForeignKey("delivery_assignments.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+        index=True,
+    )
+
+    order_id: Mapped[str] = mapped_column(
+        ForeignKey("orders.id"),
+        nullable=False,
+        index=True,
+    )
+
+    partner_id: Mapped[str] = mapped_column(
+        ForeignKey("delivery_partners.id"),
+        nullable=False,
+        index=True,
+    )
+
+    distance_km: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0.0
+    )
+
+    base_pay_paise: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    distance_pay_paise: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    peak_bonus_paise: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    surge_bonus_paise: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    incentive_paise: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    tip_paise: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    total_earnings_paise: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    payout_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="PENDING", index=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
     )
     
 class Payment(Base):

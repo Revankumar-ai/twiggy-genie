@@ -17,13 +17,20 @@ import {
   acceptDeliveryOrder,
   pickupDeliveryOrder,
   completeDeliveryOrder,
+  collectCODPayment,
+  getDeliveryEarnings,
   updateDeliveryAvailability,
   getDeliveryPartnerProfile,
   logoutRestaurant,
   logoutDeliveryPartner,
   getManagedRestaurantProfile,
   updateManagedRestaurantProfile,
-  getRestaurantMenu,
+  getManagedRestaurantMenu,
+  addRestaurantDish,
+  updateRestaurantDish,
+  deleteRestaurantDish,
+  uploadRestaurantDishImage,
+  updateRestaurantDishAvailability,
 } from "./api";
 
 type Role = "customer" | "restaurant" | "delivery";
@@ -568,10 +575,27 @@ export function RestaurantDashboard({
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState("");
   const [loading, setLoading] = useState(true);
+  const [menuLoading, setMenuLoading] = useState(false);
+  const [menuError, setMenuError] = useState("");
+  const [editingDishId, setEditingDishId] = useState<string | null>(null);
+
+  const [dishForm, setDishForm] = useState({
+    name: "",
+    description: "",
+    image_url: "",
+    veg_type: "veg",
+    jain_friendly: false,
+    spice_level: 1,
+    allergens: "",
+    price: 0,
+    prep_minutes: 15,
+  });
 
   const [section, setSection] = useState<
-    "overview" | "orders" | "menu" | "profile"
+    "overview" | "orders" | "menu" | "profile" | "earnings"
   >("overview");
+
+  const [selectedDishImage, setSelectedDishImage] = useState<File | null>(null);
 
   async function refreshOrders() {
     try {
@@ -581,7 +605,153 @@ export function RestaurantDashboard({
       setMessage(err?.message || "Unable to load orders.");
     }
   }
+  
+  async function refreshMenu() {
+    setMenuLoading(true);
+    setMenuError("");
 
+    try {
+      const result: any = await getManagedRestaurantMenu();
+
+      setMenu(
+        Array.isArray(result)
+          ? result
+          : Array.isArray(result.items)
+            ? result.items
+            : []
+      );
+    } catch (err: any) {
+      setMenuError(err?.message || "Unable to load menu.");
+    } finally {
+      setMenuLoading(false);
+    }
+  }
+
+
+  function resetDishForm() {
+    setEditingDishId(null);
+    setSelectedDishImage(null);
+    setDishForm({
+      name: "",
+      description: "",
+      image_url: "",
+      veg_type: "veg",
+      jain_friendly: false,
+      spice_level: 1,
+      allergens: "",
+      price: 0,
+      prep_minutes: 15,
+    });
+  }
+
+  async function handleSaveDish() {
+    if (!dishForm.name.trim() || dishForm.price <= 0) {
+      setMenuError("Enter a dish name and a valid price.");
+      return;
+    }
+
+    setMenuLoading(true);
+    setMenuError("");
+
+    const payload = {
+      ...dishForm,
+      name: dishForm.name.trim(),
+      description: dishForm.description.trim(),
+      allergens: dishForm.allergens
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    };
+
+    try {
+      let savedDish: any;
+
+      if (editingDishId) {
+        savedDish = await updateRestaurantDish(editingDishId, payload);
+      } else {
+        savedDish = await addRestaurantDish(payload);
+      }
+
+      if (selectedDishImage) {
+        const dishId = editingDishId || savedDish.id;
+
+        if (!dishId) {
+          throw new Error("Dish saved, but its ID was not returned.");
+        }
+
+        await uploadRestaurantDishImage(dishId, selectedDishImage);
+      }
+
+      await refreshMenu();
+      resetDishForm();
+      setMessage(
+        editingDishId
+          ? "Dish updated successfully."
+          : "Dish added successfully."
+      );
+    } catch (err: any) {
+      setMenuError(err?.message || "Unable to save dish.");
+    } finally {
+      setMenuLoading(false);
+    }
+  }
+
+  async function handleDeleteDish(dishId: string) {
+    if (!window.confirm("Are you sure you want to delete this dish?")) {
+      return;
+    }
+
+    setMenuLoading(true);
+    setMenuError("");
+
+    try {
+      await deleteRestaurantDish(dishId);
+      await refreshMenu();
+      setMessage("Dish deleted successfully.");
+    } catch (err: any) {
+      setMenuError(err?.message || "Unable to delete dish.");
+    } finally {
+      setMenuLoading(false);
+    }
+  }
+
+  async function handleDishAvailability(
+    dishId: string,
+    isAvailable: boolean
+  ) {
+    setMenuLoading(true);
+    setMenuError("");
+
+    try {
+      await updateRestaurantDishAvailability(dishId, isAvailable);
+      await refreshMenu();
+      setMessage("Dish availability updated.");
+    } catch (err: any) {
+      setMenuError(err?.message || "Unable to update availability.");
+    } finally {
+      setMenuLoading(false);
+    }
+  }
+
+  function handleEditDish(dish: any) {
+    setEditingDishId(dish.id);
+
+    setDishForm({
+      name: dish.name || "",
+      description: dish.description || "",
+      image_url: dish.image_url || "",
+      veg_type: dish.veg_type || "veg",
+      jain_friendly: Boolean(dish.jain_friendly),
+      spice_level: Number(dish.spice_level ?? 1),
+      allergens: Array.isArray(dish.allergens)
+        ? dish.allergens.join(", ")
+        : "",
+      price: Number(dish.price || 0),
+      prep_minutes: Number(dish.prep_minutes || 15),
+    });
+  }
+
+  
   async function loadDashboard() {
     setLoading(true);
 
@@ -594,18 +764,15 @@ export function RestaurantDashboard({
       setProfile(restaurant);
       setOrders(Array.isArray(orderResult) ? orderResult : []);
 
-      if (restaurant?.restaurant_id) {
-        const menuResult = await getRestaurantMenu(
-          restaurant.restaurant_id
-        );
-        setMenu(menuResult?.menu || []);
-      }
+      await refreshMenu();
+
     } catch (err: any) {
       setMessage(err?.message || "Unable to load dashboard.");
     } finally {
       setLoading(false);
     }
   }
+
 
   useEffect(() => {
     if (!authenticated) return;
@@ -702,9 +869,21 @@ export function RestaurantDashboard({
     (order) => order.status === "REJECTED"
   ).length;
 
-  const sales = orders
-    .filter((order) => order.status === "DELIVERED")
-    .reduce((sum, order) => sum + Number(order.total || 0), 0);
+  const deliveredOrders = orders.filter(
+    (order) => order.status === "DELIVERED"
+  );
+
+  const sales = deliveredOrders.reduce(
+    (sum, order) => sum + Number(order.subtotal || 0),
+    0
+  );
+
+  const commission = deliveredOrders.reduce(
+    (sum, order) => sum + Number(order.commission_amount || 0),
+    0
+  );
+
+  const restaurantEarnings = sales - commission;
 
   function orderId(order: any) {
     return String(order.order_id ?? order.id);
@@ -872,7 +1051,12 @@ export function RestaurantDashboard({
           >
             🧾 Orders
           </button>
-
+          <button
+            className={section === "earnings" ? "selected" : ""}
+            onClick={() => setSection("earnings")}
+          >
+            💰 Earnings
+          </button>
           <button
             className={section === "menu" ? "selected" : ""}
             onClick={() => setSection("menu")}
@@ -902,16 +1086,18 @@ export function RestaurantDashboard({
       <section className="restaurant-main">
         <header className="restaurant-topbar">
           <div>
-            <span className="restaurant-muted">RESTAURANT MANAGEMENT</span>
-            <h1>
-              {section === "overview"
-                ? "Dashboard Overview"
-                : section === "orders"
-                  ? "Manage Orders"
-                  : section === "menu"
-                    ? "Your Menu"
-                    : "Restaurant Profile"}
-            </h1>
+            <span className="restaurant-muted">RESTAURANT MANAGEMENT</span>            
+              <h1>
+                {section === "overview"
+                  ? "Dashboard Overview"
+                  : section === "orders"
+                    ? "Manage Orders"
+                    : section === "earnings"
+                      ? "Restaurant Earnings"
+                      : section === "menu"
+                        ? "Your Menu"
+                        : "Restaurant Profile"}
+              </h1>
             <p>
               {profile?.name || "Your Restaurant"}
               {profile?.city ? ` · ${profile.city}` : ""}
@@ -989,6 +1175,17 @@ export function RestaurantDashboard({
                 <strong>₹{sales.toFixed(2)}</strong>
                 <small>Delivered orders only</small>
               </article>
+              <article className="restaurant-stat-card">
+                <span>Platform Commission</span>
+                <strong>₹{commission.toFixed(2)}</strong>
+                <small>10% of food sales</small>
+              </article>
+
+              <article className="restaurant-stat-card">
+                <span>Restaurant Earnings</span>
+                <strong>₹{restaurantEarnings.toFixed(2)}</strong>
+                <small>After platform commission</small>
+              </article>
             </div>
 
             <div className="restaurant-section-heading">
@@ -1004,7 +1201,6 @@ export function RestaurantDashboard({
                 View All
               </button>
             </div>
-
             {orders.length === 0 ? (
               <div className="restaurant-empty">
                 <span>🧾</span>
@@ -1045,53 +1241,291 @@ export function RestaurantDashboard({
               </div>
             )}
           </>
-        )}
+        )}   
 
         {section === "menu" && (
           <>
             <div className="restaurant-section-heading">
               <div>
-                <h2>Menu Items</h2>
-                <p>Your current menu from the restaurant database.</p>
+                <h2>Menu Management</h2>
+                <p>Add, edit, remove and manage dish availability.</p>
               </div>
               <strong>{menu.length} items</strong>
             </div>
+
+            {menuError && (
+              <p className="error" role="alert">{menuError}</p>
+            )}
+
+            <section className="restaurant-dish-form">
+              <h3>{editingDishId ? "Edit Dish" : "Add New Dish"}</h3>
+
+              <div className="restaurant-dish-form-grid">
+                <input
+                  placeholder="Dish name"
+                  value={dishForm.name}
+                  onChange={(e) =>
+                    setDishForm({ ...dishForm, name: e.target.value })
+                  }
+                />
+
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="Price (₹)"
+                  value={dishForm.price || ""}
+                  onChange={(e) =>
+                    setDishForm({ ...dishForm, price: Number(e.target.value) })
+                  }
+                />
+
+                <textarea
+                  placeholder="Dish description"
+                  value={dishForm.description}
+                  onChange={(e) =>
+                    setDishForm({ ...dishForm, description: e.target.value })
+                  }
+                />
+                <input
+                  type="url"
+                  placeholder="Food image URL (optional)"
+                  value={dishForm.image_url || ""}
+                  onChange={(e) =>
+                    setDishForm({ ...dishForm, image_url: e.target.value })
+                  }
+                />
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      setSelectedDishImage(file);
+                    }
+                  }}
+                />
+                {selectedDishImage && (
+                  <small>
+                    Selected image: {selectedDishImage.name}
+                  </small>
+                )}
+                <select
+                  value={dishForm.veg_type}
+                  onChange={(e) =>
+                    setDishForm({ ...dishForm, veg_type: e.target.value })
+                  }
+                >
+                  <option value="veg">Vegetarian</option>
+                  <option value="nonveg">Non-Vegetarian</option>
+                </select>
+
+                <select
+                  value={dishForm.spice_level}
+                  onChange={(e) =>
+                    setDishForm({ ...dishForm, spice_level: Number(e.target.value) })
+                  }
+                >
+                  <option value={0}>No spice</option>
+                  <option value={1}>Mild</option>
+                  <option value={2}>Medium</option>
+                  <option value={3}>Spicy</option>
+                  <option value={4}>Very spicy</option>
+                  <option value={5}>Extra spicy</option>
+                </select>
+
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="Preparation time (minutes)"
+                  value={dishForm.prep_minutes}
+                  onChange={(e) =>
+                    setDishForm({ ...dishForm, prep_minutes: Number(e.target.value) })
+                  }
+                />
+
+                <input
+                  placeholder="Allergens (comma separated)"
+                  value={dishForm.allergens}
+                  onChange={(e) =>
+                    setDishForm({ ...dishForm, allergens: e.target.value })
+                  }
+                />
+
+                <label className="restaurant-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={dishForm.jain_friendly}
+                    onChange={(e) =>
+                      setDishForm({
+                        ...dishForm,
+                        jain_friendly: e.target.checked,
+                      })
+                    }
+                  />
+                  Jain friendly
+                </label>
+              </div>
+
+              <div className="restaurant-dish-form-actions">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveDish()}
+                  disabled={menuLoading}
+                >
+                  {menuLoading
+                    ? "Saving..."
+                    : editingDishId
+                      ? "Update Dish"
+                      : "Add Dish"}
+                </button>
+
+                {editingDishId && (
+                  <button type="button" onClick={resetDishForm}>
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
+            </section>
+
+            {menuLoading && <p>Loading menu...</p>}
 
             <div className="restaurant-menu-grid">
               {menu.map((dish: any) => (
                 <article className="restaurant-menu-card" key={dish.id}>
                   <div className="restaurant-menu-card-top">
                     <span>
-                      {dish.veg_type === "veg" ? "🟢" : "🔴"}
+                      {dish.veg_type === "veg" ? "🟢 Veg" : "🔴 Non-veg"}
                     </span>
                     <strong>₹{Number(dish.price).toFixed(2)}</strong>
                   </div>
-
+                  {dish.image_url ? (
+                    <img
+                      src={
+                        dish.image_url.startsWith("http")
+                          ? dish.image_url
+                          : `http://127.0.0.1:8000${dish.image_url}`
+                      }
+                      alt={dish.name}
+                      className="restaurant-menu-dish-image"
+                    />
+                  ) : (
+                    <div className="restaurant-menu-dish-placeholder">
+                      🍽️
+                    </div>
+                  )}
                   <h3>{dish.name}</h3>
-
-                  <p>
-                    {dish.jain_friendly ? "Jain friendly" : "Regular"}
-                    {" · "}
-                    {dish.spice_level || "Spice level not specified"}
-                  </p>
+                  <p>{dish.description || "No description added."}</p>
 
                   <small>
-                    Preparation: {dish.prep_minutes ?? "—"} minutes
+                    {dish.jain_friendly ? "Jain friendly" : "Regular"} ·
+                    {" "}Spice level: {dish.spice_level}
                   </small>
+
+                  <small>
+                    Preparation: {dish.prep_minutes} minutes
+                  </small>
+
+                  <span className={dish.is_available ? "open" : "closed"}>
+                    {dish.is_available ? "● Available" : "● Unavailable"}
+                  </span>
+
+                  <div className="restaurant-dish-actions">
+                    <button
+                      type="button"
+                      onClick={() => handleEditDish(dish)}
+                      disabled={menuLoading}
+                    >
+                      Edit
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleDishAvailability(
+                          dish.id,
+                          !dish.is_available
+                        )
+                      }
+                      disabled={menuLoading}
+                    >
+                      {dish.is_available ? "Mark Unavailable" : "Make Available"}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteDish(dish.id)}
+                      disabled={menuLoading}
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </article>
               ))}
 
-              {menu.length === 0 && (
+              {menu.length === 0 && !menuLoading && (
                 <div className="restaurant-empty">
                   <h3>No menu items found</h3>
-                  <p>Your restaurant menu is currently empty.</p>
+                  <p>Add your first dish using the form above.</p>
                 </div>
               )}
             </div>
+          </>
+        )}
 
-            <p className="restaurant-muted">
-              Menu editing is not available in the current backend.
-            </p>
+        {section === "earnings" && (
+          <>
+            <section className="restaurant-earnings-section">
+              <div className="restaurant-section-heading">
+                <div>
+                  <span className="restaurant-muted">FINANCIAL SUMMARY</span>
+                  <h2>Restaurant Earnings History</h2>
+                  <p>Food sales and platform commission for delivered orders.</p>
+                </div>
+              </div>
+
+              <div className="restaurant-earnings-list">
+                {orders
+                  .filter((order: any) => order.status === "DELIVERED")
+                  .map((order: any) => (
+                    <article
+                      className="restaurant-earning-card"
+                      key={order.order_id || order.id}
+                    >
+                      <div>
+                        <strong>
+                          Order #{String(order.order_id || order.id).slice(0, 8)}
+                        </strong>
+                        <small>Delivered order</small>
+                      </div>
+
+                      <div>
+                        <span>Food Sales</span>
+                        <strong>₹{Number(order.subtotal || 0).toFixed(2)}</strong>
+                      </div>
+
+                      <div>
+                        <span>Platform Commission</span>
+                        <strong>
+                          ₹{Number(order.commission_amount || 0).toFixed(2)}
+                        </strong>
+                      </div>
+
+                      <div>
+                        <span>Your Earnings</span>
+                        <strong className="restaurant-earning-total">
+                          ₹{Number(order.restaurant_earning || 0).toFixed(2)}
+                        </strong>
+                      </div>
+                    </article>
+                  ))}
+
+                {orders.filter(
+                  (order: any) => order.status === "DELIVERED"
+                ).length === 0 && (
+                  <p>No delivered orders yet.</p>
+                )}
+              </div>
+            </section>
           </>
         )}
 
@@ -1169,6 +1603,13 @@ export function DeliveryDashboard({
   const [profile, setProfile] = useState<any>(null);
   const [openRequests, setOpenRequests] = useState<any[]>([]);
   const [activeOrders, setActiveOrders] = useState<any[]>([]);
+  const [earnings, setEarnings] = useState<any>({
+    total_earnings: 0,
+    pending_earnings: 0,
+    paid_earnings: 0,
+    completed_deliveries: 0,
+    earnings: [],
+  });
   const [available, setAvailable] = useState(true);
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
   const [busy, setBusy] = useState("");
@@ -1188,6 +1629,11 @@ export function DeliveryDashboard({
       if (typeof result.is_available === "boolean") {
         setAvailable(result.is_available);
       }
+
+      // Fetch delivery partner earnings
+      const earningsData = await getDeliveryEarnings();
+      setEarnings(earningsData);
+
     } catch (err: any) {
       setMessage(err?.message || "Unable to refresh delivery data.");
     }
@@ -1380,28 +1826,110 @@ export function DeliveryDashboard({
           )}
 
         {type === "active" &&
-          order.assignment_status === "PICKED_UP" && (
-            <button
-              className="dp-delivered-button"
-              disabled={isBusy}
-              onClick={() =>
-                perform(
-                  id,
-                  () => completeDeliveryOrder(id),
-                  "Delivery completed successfully!"
-                )
-              }
-            >
-              {isBusy ? "Updating..." : "Mark Order Delivered ✓"}
-            </button>
-          )}
+        order.assignment_status === "PICKED_UP" && (
+          <>
+            {order.payment_method === "COD" &&
+            order.payment_status !== "PAID" ? (
+              <button
+                className="dp-delivered-button"
+                disabled={isBusy}
+                onClick={() =>
+                  perform(
+                    id,
+                    () => collectCODPayment(id),
+                    "COD payment collected successfully!"
+                  )
+                }
+              >
+                {isBusy ? "Updating..." : "Collect COD Payment ₹" + order.total}
+              </button>
+            ) : order.payment_status === "PAID" ? (
+              <button
+                className="dp-delivered-button"
+                disabled={isBusy}
+                onClick={() =>
+                  perform(
+                    id,
+                    () => completeDeliveryOrder(id),
+                    "Delivery completed successfully!"
+                  )
+                }
+              >
+                {isBusy ? "Updating..." : "Mark Order Delivered ✓"}
+              </button>
+            ) : (
+              <p>Waiting for online payment confirmation.</p>
+            )}
+          </>
+        )}
 
-        {type === "active" &&
-          order.assignment_status === "DELIVERED" && (
+        {type === "active" && order.assignment_status === "DELIVERED" && (
+          <>
             <p className="dp-completed-text">
               <span>✓</span> Delivery completed
             </p>
-          )}
+
+            {(() => {
+              const earning = earnings.earnings?.find(
+                (item: any) => item.order_id === id
+              );
+
+              if (!earning) {
+                return (
+                  <div className="dp-detail">
+                    <span>Delivery earnings</span>
+                    <strong>Not available</strong>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="dp-earning-breakdown">
+                  <h4>Your earnings</h4>
+
+                  <div className="dp-detail">
+                    <span>Base pay</span>
+                    <strong>₹{Number(earning.base_pay).toFixed(2)}</strong>
+                  </div>
+
+                  <div className="dp-detail">
+                    <span>Distance ({Number(earning.distance_km).toFixed(2)} km)</span>
+                    <strong>₹{Number(earning.distance_pay).toFixed(2)}</strong>
+                  </div>
+
+                  <div className="dp-detail">
+                    <span>Peak-hour bonus</span>
+                    <strong>₹{Number(earning.peak_bonus).toFixed(2)}</strong>
+                  </div>
+
+                  <div className="dp-detail">
+                    <span>Surge bonus</span>
+                    <strong>₹{Number(earning.surge_bonus).toFixed(2)}</strong>
+                  </div>
+
+                  <div className="dp-detail">
+                    <span>Incentive</span>
+                    <strong>₹{Number(earning.incentive).toFixed(2)}</strong>
+                  </div>
+
+                  <div className="dp-detail">
+                    <span>Customer tip</span>
+                    <strong>₹{Number(earning.tip).toFixed(2)}</strong>
+                  </div>
+
+                  <div className="dp-detail">
+                    <span>Total delivery earnings</span>
+                    <strong>₹{Number(earning.total).toFixed(2)}</strong>
+                  </div>
+
+                  <p>
+                    Payout status: <strong>{earning.payout_status}</strong>
+                  </p>
+                </div>
+              );
+            })()}
+          </>
+        )}
       </article>
     );
   }
@@ -1556,9 +2084,35 @@ export function DeliveryDashboard({
 
               <article className="dp-stat-card">
                 <span className="dp-stat-icon purple">₹</span>
-                <span>Earnings</span>
-                <strong>—</strong>
-                <small>Payout tracking not configured</small>
+                <span>Total earnings</span>
+                <strong>
+                  ₹{Number(earnings.total_earnings || 0).toFixed(2)}
+                </strong>
+                <small>
+                  Pending: ₹{Number(earnings.pending_earnings || 0).toFixed(2)}
+                </small>
+              </article>
+
+              <article className="dp-stat-card">
+                <span className="dp-stat-icon green">₹</span>
+                <span>Today's earnings</span>
+                <strong>
+                  ₹{Number(earnings.today_earnings || 0).toFixed(2)}
+                </strong>
+                <small>
+                  {earnings.today_deliveries || 0} deliveries today
+                </small>
+              </article>
+
+              <article className="dp-stat-card">
+                <span className="dp-stat-icon blue">₹</span>
+                <span>This week's earnings</span>
+                <strong>
+                  ₹{Number(earnings.weekly_earnings || 0).toFixed(2)}
+                </strong>
+                <small>
+                  {earnings.weekly_deliveries || 0} deliveries this week
+                </small>
               </article>
             </div>
 

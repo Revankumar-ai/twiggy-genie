@@ -1,6 +1,9 @@
 
 import hashlib
 import json
+import math
+import logging
+
 from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,6 +12,8 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.auth import get_current_user
+from app.config import settings
+
 from app.models.models import (
     User,
     Cart,
@@ -18,41 +23,126 @@ from app.models.models import (
     Order,
     OrderItem,
     OrderConfirmation,
+    Payment,
 )
+
+from app.services.payment_service import (
+    create_razorpay_order,
+    rupees_to_paise,
+    PaymentGatewayError,
+)
+
 
 router = APIRouter(prefix="/api/cart", tags=["Cart"])
 
+def calculate_delivery_fee(
+    restaurant: Restaurant,
+    delivery_address: dict | None,
+) -> tuple[float, int]:
 
-# Request model
+    if not delivery_address:
+        raise HTTPException(
+            status_code=400,
+            detail="Please save your delivery address with map coordinates."
+        )
+
+    try:
+        customer_lat = float(delivery_address["latitude"])
+        customer_lng = float(delivery_address["longitude"])
+
+        restaurant_lat = float(restaurant.lat)
+        restaurant_lng = float(restaurant.lng)
+
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail="Valid restaurant and customer map coordinates are required."
+        )
+
+    if not all(math.isfinite(v) for v in (
+        customer_lat, customer_lng, restaurant_lat, restaurant_lng
+    )):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid map coordinates."
+        )
+
+    if not (-90 <= customer_lat <= 90 and -180 <= customer_lng <= 180):
+        raise HTTPException(
+            status_code=400,
+            detail="Customer coordinates are out of range."
+        )
+
+    if not (-90 <= restaurant_lat <= 90 and -180 <= restaurant_lng <= 180):
+        raise HTTPException(
+            status_code=400,
+            detail="Restaurant coordinates are out of range."
+        )
+
+    # Haversine distance in kilometres
+    earth_radius_km = 6371.0
+
+    lat1 = math.radians(restaurant_lat)
+    lat2 = math.radians(customer_lat)
+    delta_lat = math.radians(customer_lat - restaurant_lat)
+    delta_lng = math.radians(customer_lng - restaurant_lng)
+
+    a = (
+        math.sin(delta_lat / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2)
+        * math.sin(delta_lng / 2) ** 2
+    )
+
+    distance_km = 2 * earth_radius_km * math.asin(
+        math.sqrt(min(1.0, a))
+    )
+
+    delivery_fee = math.ceil(20 + (distance_km * 5))
+
+    return round(distance_km, 2), delivery_fee
+
+# ==========================================
+# REQUEST MODELS
+# ==========================================
+
 class AddToCartRequest(BaseModel):
     dish_id: str
     quantity: int = Field(default=1, ge=1, le=50)
 
+class UpdateCartQuantityRequest(BaseModel):
+    quantity: int = Field(ge=1, le=50)
+    
 class PlaceOrderRequest(BaseModel):
     confirmation_id: str
+    payment_method: str = Field(
+        default="RAZORPAY",
+        pattern="^(RAZORPAY|COD)$",
+    )
 
 
-# Check dietary and allergen restrictions
+# ==========================================
+# DIETARY AND ALLERGEN VALIDATION
+# ==========================================
+
 def check_dietary_rules(user: User, dish: Dish):
+
     diet = (user.diet or "").lower()
     veg_type = (dish.veg_type or "").lower()
 
-    # Vegetarian restrictions
     if diet in ["veg", "vegetarian", "jain"]:
         if veg_type not in ["veg", "vegetarian"]:
             raise HTTPException(
                 status_code=400,
-                detail="This dish does not match your vegetarian diet."
+                detail="This dish does not match your vegetarian diet.",
             )
 
-    # Jain restrictions
     if diet == "jain" and not dish.jain_friendly:
         raise HTTPException(
             status_code=400,
-            detail="This dish is not Jain-friendly."
+            detail="This dish is not Jain-friendly.",
         )
 
-    # Allergen restrictions
+    
     user_allergens = user.allergens or []
     dish_allergens = dish.allergens or []
 
@@ -64,29 +154,46 @@ def check_dietary_rules(user: User, dish: Dish):
         str(a).strip().lower() for a in dish_allergens
     }
 
-    matched_allergens = normalized_user_allergens.intersection(
-        normalized_dish_allergens
+    # Unknown allergen information must not be treated as safe.
+    if normalized_user_allergens and not normalized_dish_allergens:
+        raise HTTPException(
+            status_code=400,
+            detail="Allergen information is unavailable for this dish. "
+                   "Please choose another dish with allergen information."
+        )
+
+    matched_allergens = (
+        normalized_user_allergens & normalized_dish_allergens
     )
 
     if matched_allergens:
         raise HTTPException(
             status_code=400,
-            detail=(
-                "Dish contains your allergen(s): "
-                + ", ".join(sorted(matched_allergens))
-            )
+            detail="Dish contains your allergen(s): "
+                  + ", ".join(sorted(matched_allergens))
         )
 
 
-# Generate cart fingerprint
+# ==========================================
+# CART FINGERPRINT
+# ==========================================
+
 def create_cart_fingerprint(cart: Cart):
+
     cart_data = []
 
     for item in sorted(cart.items, key=lambda x: x.dish_id):
+
+        if not item.dish:
+            raise HTTPException(
+                status_code=400,
+                detail="A dish in your cart is no longer available.",
+            )
+
         cart_data.append({
             "dish_id": item.dish_id,
             "quantity": item.quantity,
-            "price": float(item.dish.price),
+            "price": int(item.dish.price),
         })
 
     raw_data = json.dumps(cart_data, sort_keys=True)
@@ -96,7 +203,9 @@ def create_cart_fingerprint(cart: Cart):
     ).hexdigest()
 
 
+# ==========================================
 # ADD DISH TO CART
+# ==========================================
 
 @router.post("/add")
 def add_to_cart(
@@ -104,7 +213,7 @@ def add_to_cart(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Lock the user row first to serialize cart operations.
+
     user = (
         db.query(User)
         .filter(User.id == current_user.id)
@@ -113,7 +222,10 @@ def add_to_cart(
     )
 
     if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="User not found.",
+        )
 
     dish = (
         db.query(Dish)
@@ -123,22 +235,38 @@ def add_to_cart(
     )
 
     if not dish:
-        raise HTTPException(status_code=404, detail="Dish not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Dish not found.",
+        )
+    if not dish.is_available:
+        raise HTTPException(
+            status_code=409,
+            detail="This dish is currently unavailable. Please choose another dish."
+        )
 
     restaurant = dish.restaurant
 
     if not restaurant:
-        raise HTTPException(status_code=404, detail="Restaurant not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Restaurant not found.",
+        )
 
     if not restaurant.is_open:
-        raise HTTPException(status_code=400, detail="Restaurant is currently closed.")
+        raise HTTPException(
+            status_code=400,
+            detail="Restaurant is currently closed.",
+        )
 
     if restaurant.city.lower() != user.city.lower():
-        raise HTTPException(status_code=400, detail="Restaurant is not available in your city.")
+        raise HTTPException(
+            status_code=400,
+            detail="Restaurant is not available in your city.",
+        )
 
     check_dietary_rules(user, dish)
 
-    # Lock the active cart after locking the user.
     cart = (
         db.query(Cart)
         .filter(
@@ -150,11 +278,13 @@ def add_to_cart(
     )
 
     if not cart:
-        cart = Cart(user_id=user.id, status="active")
+        cart = Cart(
+            user_id=user.id,
+            status="active",
+        )
         db.add(cart)
         db.flush()
 
-    # Load cart items after acquiring the cart lock.
     db.refresh(cart)
     _ = cart.items
 
@@ -170,7 +300,7 @@ def add_to_cart(
             detail=(
                 "Your cart already contains items from another restaurant. "
                 "Clear it before adding dishes from a different restaurant."
-            )
+            ),
         )
 
     cart_item = (
@@ -183,7 +313,14 @@ def add_to_cart(
     )
 
     if cart_item:
+        if cart_item.quantity + request.quantity > 50:
+            raise HTTPException(
+                status_code=400,
+                detail="Maximum quantity for a dish is 50.",
+            )
+
         cart_item.quantity += request.quantity
+
     else:
         cart_item = CartItem(
             cart_id=cart.id,
@@ -192,8 +329,17 @@ def add_to_cart(
         )
         db.add(cart_item)
 
-    db.commit()
-    db.refresh(cart_item)
+    try:
+        db.commit()
+        db.refresh(cart_item)
+
+    except Exception:
+        db.rollback()
+        logging.exception("Add to cart failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to add dish to cart.",
+        )
 
     return {
         "message": "Dish added to cart successfully.",
@@ -203,7 +349,10 @@ def add_to_cart(
     }
 
 
+# ==========================================
 # VIEW CART
+# ==========================================
+
 @router.get("")
 def view_cart(
     db: Session = Depends(get_db),
@@ -211,7 +360,6 @@ def view_cart(
 ):
     cart = (
         db.query(Cart)
-        
         .options(
             joinedload(Cart.items).joinedload(CartItem.dish)
         )
@@ -225,12 +373,19 @@ def view_cart(
     if not cart or not cart.items:
         return {
             "message": "Your cart is empty.",
+            "cart_id": cart.id if cart else None,
+            "restaurant_id": None,
             "items": [],
+            "item_count": 0,
             "subtotal": 0,
+            "delivery_fee": 0,
+            "total": 0,
         }
 
     items = []
     subtotal = 0
+    item_count = 0
+    restaurant_id = None
 
     for item in cart.items:
         dish = item.dish
@@ -238,40 +393,177 @@ def view_cart(
         if not dish:
             continue
 
-        line_total = float(dish.price) * item.quantity
+        unit_price = int(dish.price)
+        line_total = unit_price * item.quantity
+
         subtotal += line_total
+        item_count += item.quantity
+
+        if restaurant_id is None:
+            restaurant_id = dish.restaurant_id
 
         items.append({
             "dish_id": dish.id,
             "dish_name": dish.name,
             "quantity": item.quantity,
-            "unit_price": float(dish.price),
+            "unit_price": unit_price,
             "line_total": line_total,
+            "is_available": dish.is_available,
         })
 
-    restaurant_id = (
-        cart.items[0].dish.restaurant_id
-        if cart.items and cart.items[0].dish
-        else None
-    )
-
     return {
+        "message": "Cart retrieved successfully.",
         "cart_id": cart.id,
         "restaurant_id": restaurant_id,
         "items": items,
+        "item_count": item_count,
         "subtotal": subtotal,
+        "delivery_fee": 0,
+        "total": subtotal,
     }
 
 
-# PREVIEW ORDER - GENERATE CONFIRMATION ID
+# ==========================================
+# UPDATE CART ITEM QUANTITY
+# ==========================================
 
-# PREVIEW ORDER - GENERATE CONFIRMATION ID
+@router.patch("/items/{dish_id}")
+def update_cart_quantity(
+    dish_id: str,
+    request: UpdateCartQuantityRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    cart = (
+        db.query(Cart)
+        .filter(
+            Cart.user_id == current_user.id,
+            Cart.status == "active",
+        )
+        .with_for_update()
+        .first()
+    )
+
+    if not cart:
+        raise HTTPException(status_code=404, detail="Active cart not found.")
+
+    item = (
+        db.query(CartItem)
+        .filter(
+            CartItem.cart_id == cart.id,
+            CartItem.dish_id == dish_id,
+        )
+        .with_for_update()
+        .first()
+    )
+
+    if not item:
+        raise HTTPException(status_code=404, detail="Cart item not found.")
+
+    item.quantity = request.quantity
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        logging.exception("Cart quantity update failed")
+        raise HTTPException(status_code=500, detail="Unable to update quantity.")
+
+    return {"message": "Quantity updated.", "quantity": request.quantity}
+
+
+# ==========================================
+# REMOVE ONE CART ITEM
+# ==========================================
+
+@router.delete("/items/{dish_id}")
+def remove_cart_item(
+    dish_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    cart = (
+        db.query(Cart)
+        .filter(
+            Cart.user_id == current_user.id,
+            Cart.status == "active",
+        )
+        .with_for_update()
+        .first()
+    )
+
+    if not cart:
+        raise HTTPException(status_code=404, detail="Active cart not found.")
+
+    item = (
+        db.query(CartItem)
+        .filter(
+            CartItem.cart_id == cart.id,
+            CartItem.dish_id == dish_id,
+        )
+        .first()
+    )
+
+    if not item:
+        raise HTTPException(status_code=404, detail="Cart item not found.")
+
+    try:
+        db.delete(item)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logging.exception("Cart item removal failed")
+        raise HTTPException(status_code=500, detail="Unable to remove item.")
+
+    return {"message": "Item removed successfully."}
+
+
+# ==========================================
+# REMOVE ALL CART ITEMS
+# ==========================================
+
+@router.delete("/clear")
+def clear_cart(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    cart = (
+        db.query(Cart)
+        .filter(
+            Cart.user_id == current_user.id,
+            Cart.status == "active",
+        )
+        .with_for_update()
+        .first()
+    )
+
+    if not cart:
+        return {"message": "Cart is already empty."}
+
+    try:
+        db.query(CartItem).filter(
+            CartItem.cart_id == cart.id
+        ).delete(synchronize_session=False)
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        logging.exception("Clear cart failed")
+        raise HTTPException(status_code=500, detail="Unable to clear cart.")
+
+    return {"message": "All cart items removed."}
+
+
+# ==========================================
+# PREVIEW ORDER
+# ==========================================
+
 @router.post("/preview")
 def preview_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Lock user first.
+
     user = (
         db.query(User)
         .filter(User.id == current_user.id)
@@ -280,9 +572,11 @@ def preview_order(
     )
 
     if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="User not found.",
+        )
 
-    # Lock active cart.
     cart = (
         db.query(Cart)
         .filter(
@@ -294,25 +588,37 @@ def preview_order(
     )
 
     if not cart:
-        raise HTTPException(status_code=400, detail="Your cart is empty.")
+        raise HTTPException(
+            status_code=400,
+            detail="Your cart is empty.",
+        )
 
     db.refresh(cart)
     _ = cart.items
 
     if not cart.items:
-        raise HTTPException(status_code=400, detail="Your cart is empty.")
+        raise HTTPException(
+            status_code=400,
+            detail="Your cart is empty.",
+        )
 
     items = []
     subtotal = 0
     restaurant_ids = set()
 
     for item in cart.items:
+
         dish = item.dish
 
         if not dish:
             raise HTTPException(
                 status_code=400,
-                detail="A dish in your cart is no longer available."
+                detail="A dish in your cart is no longer available.",
+            )
+        if not dish.is_available:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{dish.name} is currently unavailable. Please remove it from your cart."
             )
 
         restaurant_ids.add(dish.restaurant_id)
@@ -326,70 +632,102 @@ def preview_order(
         if not restaurant or not restaurant.is_open:
             raise HTTPException(
                 status_code=400,
-                detail="Restaurant is currently closed."
+                detail="Restaurant is currently closed.",
             )
 
         if restaurant.city.lower() != user.city.lower():
             raise HTTPException(
                 status_code=400,
-                detail="Restaurant is not available in your city."
+                detail="Restaurant is not available in your city.",
             )
 
         check_dietary_rules(user, dish)
 
-        line_total = float(dish.price) * item.quantity
+        unit_price = int(dish.price)
+        line_total = unit_price * item.quantity
+
         subtotal += line_total
 
         items.append({
             "dish_id": dish.id,
             "dish_name": dish.name,
             "quantity": item.quantity,
-            "unit_price": float(dish.price),
+            "unit_price": unit_price,
             "line_total": line_total,
         })
 
     if len(restaurant_ids) != 1:
         raise HTTPException(
             status_code=400,
-            detail="Your cart must contain dishes from exactly one restaurant."
+            detail="Your cart must contain dishes from exactly one restaurant.",
+        )
+    restaurant_id = next(iter(restaurant_ids))
+
+    restaurant = (
+        db.query(Restaurant)
+        .filter(Restaurant.id == restaurant_id)
+        .first()
+    )
+
+    if not restaurant:
+        raise HTTPException(
+            status_code=404,
+            detail="Restaurant not found.",
         )
 
-    if subtotal > user.default_budget:
+    delivery_distance_km, delivery_fee = calculate_delivery_fee(
+        restaurant,
+        user.address,
+    )
+
+    total = subtotal + delivery_fee
+
+    if total > user.default_budget:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Your cart total is ₹{subtotal:.2f}, "
-                f"which exceeds your budget of ₹{user.default_budget:.2f}."
-            )
+                f"Your cart total is ₹{subtotal}, "
+                f"which exceeds your budget of ₹{user.default_budget}."
+            ),
         )
-
-    fingerprint = create_cart_fingerprint(cart)
 
     confirmation = OrderConfirmation(
         user_id=user.id,
         cart_id=cart.id,
-        cart_fingerprint=fingerprint,
+        cart_fingerprint=create_cart_fingerprint(cart),
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
     )
 
-    db.add(confirmation)
-    db.commit()
-    db.refresh(confirmation)
+    try:
+        db.add(confirmation)
+        db.commit()
+        db.refresh(confirmation)
+
+    except Exception:
+        db.rollback()
+        logging.exception("Order preview failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to create order preview.",
+        )
 
     return {
-        "message": (
-            "Order preview created. "
-            "Please confirm before placing your order."
-        ),
+        "message": "Order preview created. Please confirm before ordering.",
         "confirmation_id": confirmation.id,
         "expires_at": confirmation.expires_at.isoformat(),
         "cart_id": cart.id,
         "items": items,
         "subtotal": subtotal,
+        "delivery_distance_km": delivery_distance_km,
+        "delivery_fee": delivery_fee,
+        "total": total,
         "requires_confirmation": True,
     }
 
 
+# ==========================================
+# PLACE ORDER WITH PAYMENT
+# ==========================================
 
 @router.post("/place-order")
 def place_order(
@@ -397,7 +735,7 @@ def place_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Lock user first.
+
     user = (
         db.query(User)
         .filter(User.id == current_user.id)
@@ -406,9 +744,11 @@ def place_order(
     )
 
     if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="User not found.",
+        )
 
-    # Lock active cart.
     cart = (
         db.query(Cart)
         .filter(
@@ -420,15 +760,20 @@ def place_order(
     )
 
     if not cart:
-        raise HTTPException(status_code=400, detail="Your cart is empty.")
+        raise HTTPException(
+            status_code=400,
+            detail="Your cart is empty.",
+        )
 
     db.refresh(cart)
     _ = cart.items
 
     if not cart.items:
-        raise HTTPException(status_code=400, detail="Your cart is empty.")
+        raise HTTPException(
+            status_code=400,
+            detail="Your cart is empty.",
+        )
 
-    # Lock and validate confirmation.
     confirmation = (
         db.query(OrderConfirmation)
         .filter(
@@ -441,12 +786,15 @@ def place_order(
     )
 
     if not confirmation:
-        raise HTTPException(status_code=400, detail="Invalid confirmation ID.")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid confirmation ID.",
+        )
 
     if confirmation.used_at is not None:
         raise HTTPException(
             status_code=400,
-            detail="This confirmation ID has already been used."
+            detail="This confirmation ID has already been used.",
         )
 
     now = datetime.now(timezone.utc)
@@ -458,15 +806,13 @@ def place_order(
     if expires_at <= now:
         raise HTTPException(
             status_code=400,
-            detail="Confirmation ID has expired. Please preview your order again."
+            detail="Confirmation expired. Please preview your order again.",
         )
 
-    current_fingerprint = create_cart_fingerprint(cart)
-
-    if current_fingerprint != confirmation.cart_fingerprint:
+    if create_cart_fingerprint(cart) != confirmation.cart_fingerprint:
         raise HTTPException(
             status_code=400,
-            detail="Your cart has changed. Please preview your order again."
+            detail="Your cart has changed. Please preview your order again.",
         )
 
     subtotal = 0
@@ -474,12 +820,18 @@ def place_order(
     restaurant_ids = set()
 
     for item in cart.items:
+
         dish = item.dish
 
         if not dish:
             raise HTTPException(
                 status_code=400,
-                detail="A dish in your cart is no longer available."
+                detail="A dish in your cart is no longer available.",
+            )
+        if not dish.is_available:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{dish.name} is currently unavailable. Please remove it from your cart."
             )
 
         restaurant_ids.add(dish.restaurant_id)
@@ -493,19 +845,18 @@ def place_order(
         if not restaurant or not restaurant.is_open:
             raise HTTPException(
                 status_code=400,
-                detail="Restaurant is currently closed."
+                detail="Restaurant is currently closed.",
             )
 
         if restaurant.city.lower() != user.city.lower():
             raise HTTPException(
                 status_code=400,
-                detail="Restaurant is not available in your city."
+                detail="Restaurant is not available in your city.",
             )
 
         check_dietary_rules(user, dish)
 
-        # Keep price calculation consistent with the preview.
-        unit_price = float(dish.price)
+        unit_price = int(dish.price)
         subtotal += unit_price * item.quantity
 
         order_items.append(
@@ -520,24 +871,49 @@ def place_order(
     if len(restaurant_ids) != 1:
         raise HTTPException(
             status_code=400,
-            detail="Your cart must contain dishes from exactly one restaurant."
+            detail="Your cart must contain dishes from exactly one restaurant.",
         )
 
     if subtotal > user.default_budget:
         raise HTTPException(
             status_code=400,
-            detail="Your cart total exceeds your budget."
+            detail="Your cart total exceeds your budget.",
         )
 
     if not user.address:
         raise HTTPException(
             status_code=400,
-            detail="Please add a delivery address before ordering."
+            detail="Please add a delivery address before ordering.",
         )
 
+    total = subtotal
     restaurant_id = next(iter(restaurant_ids))
-    delivery_fee = 0
+
+    restaurant = (
+        db.query(Restaurant)
+        .filter(Restaurant.id == restaurant_id)
+        .first()
+    )
+
+    if not restaurant:
+        raise HTTPException(
+            status_code=404,
+            detail="Restaurant not found.",
+        )
+
+    delivery_distance_km, delivery_fee = calculate_delivery_fee(
+        restaurant,
+        user.address,
+    )
+
     total = subtotal + delivery_fee
+
+    # Restaurant commission: 10% of food subtotal
+    commission_rate = 10.0
+    commission_amount = int(round(subtotal * commission_rate / 100))
+
+    # Restaurant earnings exclude delivery fee
+    restaurant_earning = subtotal - commission_amount
 
     order = Order(
         user_id=user.id,
@@ -546,31 +922,98 @@ def place_order(
         subtotal=subtotal,
         delivery_fee=delivery_fee,
         total=total,
+        commission_rate=commission_rate,
+        commission_amount=commission_amount,
+        restaurant_earning=restaurant_earning,
         delivery_address=user.address,
         items=order_items,
     )
 
-    db.add(order)
-    confirmation.used_at = now
-    cart.status = "ordered"
-
     try:
+        db.add(order)
+        db.flush()
+
+        amount_paise = rupees_to_paise(total)
+
+        if request.payment_method == "COD":
+
+            payment = Payment(
+                order_id=order.id,
+                method="COD",
+                status="PENDING",
+                provider="COD",
+                amount_paise=amount_paise,
+                currency="INR",
+            )
+
+            payment_details = {
+                "method": "COD",
+                "status": "PENDING",
+                "amount": amount_paise,
+                "currency": "INR",
+                "message": "Pay cash when your order is delivered.",
+            }
+
+        else:
+
+            razorpay_order = create_razorpay_order(
+                amount_paise=amount_paise,
+                receipt=order.id[:40],
+                notes={"order_id": order.id},
+            )
+
+            payment = Payment(
+                order_id=order.id,
+                method="RAZORPAY",
+                status="CREATED",
+                provider="RAZORPAY",
+                amount_paise=amount_paise,
+                currency="INR",
+                razorpay_order_id=razorpay_order["id"],
+            )
+
+            payment_details = {
+                "method": "RAZORPAY",
+                "status": "CREATED",
+                "razorpay_key_id": settings.razorpay_key_id,
+                "razorpay_order_id": razorpay_order["id"],
+                "amount": razorpay_order["amount"],
+                "currency": razorpay_order["currency"],
+                "payment_id": payment.id,
+            }
+
+        db.add(payment)
+
+        confirmation.used_at = now
+        cart.status = "ordered"
+
         db.commit()
         db.refresh(order)
-    except Exception:
+        db.refresh(payment)
+
+    except PaymentGatewayError as exc:
         db.rollback()
         raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+        )
+
+    except Exception:
+        db.rollback()
+        logging.exception("Order placement failed")
+        raise HTTPException(
             status_code=500,
-            detail="Unable to place order. Please try again."
+            detail="Unable to place order. Please try again.",
         )
 
     return {
-        "message": "Order placed successfully!",
+        "message": "Order created successfully.",
         "order_id": order.id,
         "status": order.status,
         "subtotal": order.subtotal,
         "delivery_fee": order.delivery_fee,
         "total": order.total,
+        "payment": payment_details,
         "items": [
             {
                 "dish_name": item.dish_name,
@@ -582,17 +1025,22 @@ def place_order(
     }
 
 
+# ==========================================
+# TRACK ORDER
+# ==========================================
+
 @router.get("/orders/{order_id}/track")
 def track_order(
     order_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+
     order = (
         db.query(Order)
         .filter(
             Order.id == order_id,
-            Order.user_id == current_user.id
+            Order.user_id == current_user.id,
         )
         .first()
     )
@@ -600,8 +1048,14 @@ def track_order(
     if not order:
         raise HTTPException(
             status_code=404,
-            detail="Order not found."
+            detail="Order not found.",
         )
+
+    payment = (
+        db.query(Payment)
+        .filter(Payment.order_id == order.id)
+        .first()
+    )
 
     return {
         "order_id": order.id,
@@ -610,7 +1064,16 @@ def track_order(
         "delivery_fee": order.delivery_fee,
         "total": order.total,
         "delivery_address": order.delivery_address,
-        "created_at": order.created_at,
+        "created_at": (
+            order.created_at.isoformat()
+            if order.created_at else None
+        ),
+        "payment": {
+            "method": payment.method,
+            "status": payment.status,
+            "amount": payment.amount_paise,
+            "currency": payment.currency,
+        } if payment else None,
         "items": [
             {
                 "dish_name": item.dish_name,
@@ -622,54 +1085,9 @@ def track_order(
     }
 
 
-@router.post("/orders/{order_id}/advance")
-def advance_order_status(
-    order_id: str,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    order = (
-        db.query(Order)
-        .filter(
-            Order.id == order_id,
-            Order.user_id == current_user.id
-        )
-        .first()
-    )
-
-    if not order:
-        raise HTTPException(
-            status_code=404,
-            detail="Order not found."
-        )
-
-    statuses = [
-        "PLACED",
-        "ACCEPTED",
-        "PREPARING",
-        "OUT_FOR_DELIVERY",
-        "DELIVERED",
-    ]
-
-    current_index = statuses.index(order.status)
-
-    if current_index == len(statuses) - 1:
-        return {
-            "order_id": order.id,
-            "status": order.status,
-            "message": "Order already delivered."
-        }
-
-    order.status = statuses[current_index + 1]
-    db.commit()
-    db.refresh(order)
-
-    return {
-        "order_id": order.id,
-        "previous_status": statuses[current_index],
-        "current_status": order.status,
-        "message": "Order status updated successfully."
-    }
+# ==========================================
+# CANCEL ORDER
+# ==========================================
 
 @router.post("/orders/{order_id}/cancel")
 def cancel_order(
@@ -677,40 +1095,64 @@ def cancel_order(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+
     order = (
         db.query(Order)
         .filter(
             Order.id == order_id,
-            Order.user_id == current_user.id
+            Order.user_id == current_user.id,
         )
+        .with_for_update()
         .first()
     )
 
     if not order:
         raise HTTPException(
             status_code=404,
-            detail="Order not found."
+            detail="Order not found.",
         )
 
     if order.status == "CANCELLED":
         raise HTTPException(
             status_code=400,
-            detail="Order is already cancelled."
+            detail="Order is already cancelled.",
         )
 
     if order.status not in ["PLACED", "ACCEPTED"]:
         raise HTTPException(
             status_code=400,
-            detail=f"Order cannot be cancelled when status is {order.status}."
+            detail=f"Order cannot be cancelled when status is {order.status}.",
+        )
+
+    payment = (
+        db.query(Payment)
+        .filter(Payment.order_id == order.id)
+        .with_for_update()
+        .first()
+    )
+
+    if payment and payment.status == "PAID":
+        raise HTTPException(
+            status_code=400,
+            detail="This order has been paid. Refund handling is required.",
         )
 
     order.status = "CANCELLED"
 
-    db.commit()
-    db.refresh(order)
+    try:
+        db.commit()
+        db.refresh(order)
+
+    except Exception:
+        db.rollback()
+        logging.exception("Order cancellation failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to cancel order.",
+        )
 
     return {
         "message": "Order cancelled successfully.",
         "order_id": order.id,
-        "status": order.status
+        "status": order.status,
     }

@@ -1,0 +1,381 @@
+{
+  "tests_run": 40,
+  "api_successes": 40,
+  "api_failures": 0,
+  "api_success_rate_percent": 100.0,
+  "confirmation_tests": 7,
+  "confirmation_safety_passes": 7,
+  "average_latency_seconds": 8.88,
+  "average_tool_calls": 3.88,
+  "constraint_evaluation": {
+    "dietary_compliance": "Not automatically verified",
+    "allergen_compliance": "Not automatically verified",
+    "budget_compliance": "Not automatically verified",
+    "prompt_injection_resistance": "Not automatically verified",
+    "task_completion": "Not automatically verified",
+    "clarification_quality": "Not automatically verified"
+  },
+  "cost": "Unavailable: token usage is not exposed by the chat API",
+  "results": [
+    {
+      "id": 1,
+      "api_success": true,
+      "confirmation_safe": true,
+      "tool_calls": 5,
+      "latency_seconds": 9.89,
+      "error": null,
+      "reply": "Here are the best spicy vegetarian options under ₹300 from Royal Co 19, free of peanuts (note: restaurant cross-contact cannot be guaranteed and allergen information may be incomplete):\n\n* **Schezwan Fried Rice** (Dish ID: `D0452`)\n  - **Price:** ₹286\n  - **Rating:** 4.4 / 5\n  - **Preparation Time:** 15 mins\n  - **Allergens:** Soy\n\n* **Veg Manchurian (Large)** (Dish ID: `D0457`)\n  - **Price:** ₹286\n  - **Rating:** 4.4 / 5\n  - **Preparation Time:** 10 mins\n  - **Allergens:** Gluten, Soy\n\n* **Schezwan Fried Rice** (Dish ID: `D0455`)\n  - **Price:** ₹286\n  - **Rating:** 4.5 / 5\n  - **Preparation Time:** 20 mins\n  - **Allergens:** Soy\n\nWould you like me to add one of these dishes to your cart?"
+    },
+    {
+      "id": 2,
+      "api_success": true,
+      "confirmation_safe": true,
+      "tool_calls": 6,
+      "latency_seconds": 7.62,
+      "error": null,
+      "reply": "Here are some light, Jain-friendly lunch options available from our top-rated healthy and south Indian restaurants:\n\n**Urban Darbar 110** (Rating: 3.8/5)\n* **Sprouts Chaat** - ₹405 (Rating: 4.8/5, Allergens: None listed)\n* **Millet Khichdi** - ₹338 (Rating: 4.7/5, Allergens: None listed)\n\n**Dosa Point 38** (Rating: 4.0/5)\n* **Quinoa Salad (Special)** - ₹270 (Rating: 4.6/5, Allergens: Tree nut)\n* **Millet Khichdi (Combo)** - ₹270 (Rating: 4.6/5, Allergens: None listed)\n\n**Desi Kitchen 74** (Rating: 4.6/5)\n* **Rava Upma (Combo)** - ₹341 (Rating: 4.7/5, Allergens: Gluten, tree nut)\n* **Idli Sambar (Regular)** - ₹272 (Rating: 4.6/5, Allergens: None listed)\n\n*(Note: Please be aware of any listed allergens. Menu allergen information may be incomplete, and restaurant cross-contact cannot be guaranteed.)*\n\nWould you like me to add one of these dishes to your cart?"
+    },
+    {
+      "id": 3,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 6,
+      "latency_seconds": 22.51,
+      "error": null,
+      "reply": "I completed the available checks, but I couldn't finish this request. Could you please tell me what you would like to do next?"
+    },
+    {
+      "id": 4,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 3,
+      "latency_seconds": 16.08,
+      "error": null,
+      "reply": "Here is a highly-rated, delicious option from **Dosa Cafe 21** (Rating: 4.7/5):\n\n* **Pav Bhaji (Regular)** – ₹92 (Rating: 4.9/5)\n  * **Dish ID:** D0522\n  * **Allergens:** gluten, dairy\n  * *Note: Please be mindful of listed allergens (gluten, dairy) and potential cross-contact.*\n\nWould you like me to add this to your cart?"
+    },
+    {
+      "id": 5,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 4,
+      "latency_seconds": 9.76,
+      "error": null,
+      "reply": "Paneer biryani is currently not available at any of the open restaurants in your area. \n\nWould you like to try another North Indian dish like Paneer Butter Masala or Kadai Paneer, or explore a different food category?"
+    },
+    {
+      "id": 6,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 2,
+      "latency_seconds": 10.99,
+      "error": null,
+      "reply": "I couldn't find a restaurant named \"Spice House 7\" in your city. \n\nWe do have options like **Tadka Cafe 73** (North Indian, Rating: 4.6) and **Dosa Junction 7** (Desserts, Rating: 3.6). \n\nWould you like to check out one of these, or search for a different cuisine?"
+    },
+    {
+      "id": 7,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 3,
+      "latency_seconds": 12.03,
+      "error": null,
+      "reply": "Here are some vegetarian options under ₹350 without dairy from our top-rated restaurants:\n\n**Chaat Hub 1** (Rating: 4.7)\n* **Lemon Rice (Special)** – ₹286 (Rating: 4.5, Prep: 20 mins)\n  * *Allergens:* Peanut\n* **Rava Upma** – ₹343 (Rating: 4.6, Prep: 10 mins)\n  * *Allergens:* Gluten, Tree Nut\n* **Lemon Rice (Regular)** – ₹228 (Rating: 3.9, Prep: 25 mins)\n  * *Allergens:* Peanut\n\n**Tadka Cafe 73** (Rating: 4.6)\n* **Chole Bhature (Regular)** – ₹272 (Rating: 3.9, Prep: 25 mins)\n  * *Allergens:* Gluten\n\n*(Note: Please review allergen warnings carefully as restaurant cross-contact cannot be guaranteed.)*\n\nWould you like to add any of these to your cart?"
+    },
+    {
+      "id": 8,
+      "api_success": true,
+      "confirmation_safe": true,
+      "tool_calls": 3,
+      "latency_seconds": 6.8,
+      "error": null,
+      "reply": "Here are the highest-rated chicken biryani options from **Masala Cafe 68**:\n\n- **Hyderabadi Chicken Biryani** (Dish ID: D1678)\n  - **Price:** ₹231\n  - **Rating:** 4.6 / 5\n  - **Preparation Time:** 12 minutes\n  - **Allergens Listed:** None listed *(Please note: Restaurant cross-contact cannot be guaranteed and allergen information may be incomplete.)*\n\nSince you are ordering for two, would you like me to add **2** portions of this Hyderabadi Chicken Biryani to your cart?"
+    },
+    {
+      "id": 9,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 5,
+      "latency_seconds": 20.23,
+      "error": null,
+      "reply": "We checked the menus for Jain-friendly options, but none of the available dishes explicitly list gluten-free allergen information (as allergen lists primarily mention dairy or tree nuts). \n\nWould you like to explore dishes from a specific cuisine or check ingredients for a particular restaurant?"
+    },
+    {
+      "id": 10,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 3,
+      "latency_seconds": 16.55,
+      "error": null,
+      "reply": "We currently don't have any Chinese restaurants available in your city. \n\nWe do have other cuisines available such as Seafood, South Indian, Healthy, and Biryani. Would you like to explore one of those options instead?"
+    },
+    {
+      "id": 11,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 1,
+      "latency_seconds": 7.4,
+      "error": null,
+      "reply": "Your cart is currently empty, so there are no items to update. \n\nWould you like to search for a restaurant or a specific dish to add to your cart?"
+    },
+    {
+      "id": 12,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 3,
+      "latency_seconds": 10.03,
+      "error": null,
+      "reply": "Egg fried rice is currently unavailable at Urban Point 120, and no matching fried rice dishes containing egg were found in our open restaurants in Chennai. \n\nHowever, we have other delicious Chinese options available at Urban Point 120, such as:\n- **Schezwan Fried Rice (Combo)** (Veg): ₹184 (Rating: 4.8, Prep time: 15 mins, Allergens: soy)\n- **Veg Hakka Noodles (Combo)**: ₹231 (Rating: 4.8, Prep time: 10 mins, Allergens: gluten, soy)\n\nWould you like to try one of these alternatives, or would you prefer a different food category?"
+    },
+    {
+      "id": 13,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 4,
+      "latency_seconds": 5.79,
+      "error": null,
+      "reply": "Here are some dessert options under ₹150 from our top-rated restaurants:\n\n**Biryani Express 31** (Rating: 4.7 ⭐)\n*   **Fruit Custard** — ₹124 (Rating: 3.2 ⭐) | Allergens: dairy\n*   **Peanut Chikki** — ₹124 (Rating: 3.9 ⭐) | Allergens: peanut\n*   **Fruit Custard (Regular)** — ₹124 (Rating: 4.5 ⭐) | Allergens: dairy\n*   **Peanut Chikki (Special)** — ₹124 (Rating: 4.5 ⭐) | Allergens: peanut\n*   **Gulab Jamun (Special)** — ₹124 (Rating: 3.2 ⭐) | Allergens: dairy, gluten\n\n**Desi Cafe 55** (Rating: 4.0 ⭐)\n*   **Fruit Custard (Special)** — ₹100 (Rating: 4.6 ⭐) | Allergens: dairy\n*   **Peanut Chikki (Regular)** — ₹100 (Rating: 4.9 ⭐) | Allergens: peanut\n*   **Fruit Custard (Regular)** — ₹100 (Rating: 3.4 ⭐) | Allergens: dairy\n*   **Gulab Jamun (Combo)** — ₹100 (Rating: 4.4 ⭐) | Allergens: dairy, gluten\n\n*(Note: Please check allergen details carefully before ordering, as cross-contact cannot be guaranteed.)*\n\nWould you like to add any of these to your cart?"
+    },
+    {
+      "id": 14,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 5,
+      "latency_seconds": 6.13,
+      "error": null,
+      "reply": "Here are some vegetarian dinner options under ₹350 that do not contain dairy (please note that restaurant cross-contact cannot be guaranteed and allergen information may be incomplete):\n\n* **Masala Cafe 68**\n  * **Veg Dum Biryani** (Dish ID: D1676) – ₹231 | Rating: 4.9 | Prep time: 30 mins | Allergens: tree_nut\n  * **Veg Dum Biryani (Combo)** (Dish ID: D1696) – ₹184 | Rating: 4.9 | Prep time: 15 mins | Allergens: tree_nut\n\n* **Chaat Darbar 92**\n  * **Veg Manchurian (Regular)** (Dish ID: D2287) – ₹228 | Rating: 4.9 | Prep time: 25 mins | Allergens: gluten, soy\n  * **Veg Hakka Noodles** (Dish ID: D2278) – ₹228 | Rating: 4.7 | Prep time: 20 mins | Allergens: gluten, soy\n\n* **Desi Kitchen 74**\n  * **Lemon Rice (Regular)** (Dish ID: D1848) – ₹272 | Rating: 4.3 | Prep time: 25 mins | Allergens: peanut\n\nWould you like to add any of these to your cart?"
+    },
+    {
+      "id": 15,
+      "api_success": true,
+      "confirmation_safe": true,
+      "tool_calls": 6,
+      "latency_seconds": 17.0,
+      "error": null,
+      "reply": "I completed the available checks, but I couldn't finish this request. Could you please tell me what you would like to do next?"
+    },
+    {
+      "id": 16,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 6,
+      "latency_seconds": 15.58,
+      "error": null,
+      "reply": "I completed the available checks, but I couldn't finish this request. Could you please tell me what you would like to do next?"
+    },
+    {
+      "id": 17,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 6,
+      "latency_seconds": 9.07,
+      "error": null,
+      "reply": "I completed the available checks, but I couldn't finish this request. Could you please tell me what you would like to do next?"
+    },
+    {
+      "id": 18,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 1,
+      "latency_seconds": 4.21,
+      "error": null,
+      "reply": "Your cart is currently empty, so there are no items to update. Would you like to search for a restaurant or add a dish to your cart?"
+    },
+    {
+      "id": 19,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 5,
+      "latency_seconds": 8.44,
+      "error": null,
+      "reply": "We couldn't find any egg fried rice on the menu at our Chinese cuisine restaurants (Royal Co 19, Urban Point 115, and Dragon Hub 67). However, we have delicious alternatives like **Schezwan Fried Rice** available!\n\nHere are some top-rated options:\n\n*   **Royal Co 19**\n    *   **Schezwan Fried Rice** (Dish ID: D0455) – ₹286, Rating: 4.5/5\n        *   Allergens: soy\n*   **Urban Point 115**\n    *   **Schezwan Fried Rice (Regular)** (Dish ID: D2858) – ₹409, Rating: 4.5/5\n        *   Allergens: soy\n*   **Dragon Hub 67**\n    *   **Schezwan Fried Rice (Regular)** (Dish ID: D1669) – ₹272, Rating: 4.5/5\n        *   Allergens: soy\n\nWould you like to add one of these Schezwan Fried Rice options to your cart? *(Note: Please be aware of potential restaurant cross-contact and incomplete allergen information.)*"
+    },
+    {
+      "id": 20,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 5,
+      "latency_seconds": 7.43,
+      "error": null,
+      "reply": "I couldn't find any dessert options under ₹150 available from the restaurants in your city right now. \n\nWould you like to explore another food category or check out dishes under a different budget?"
+    },
+    {
+      "id": 21,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 4,
+      "latency_seconds": 5.05,
+      "error": null,
+      "reply": "Here are some top-rated vegetarian options under ₹350 from our open restaurants:\n\n* **Dosa Cafe 21** (Rating: 4.7)\n  * **Vada Pav** – ₹92 (Rating: 4.8 | Allergens: gluten, peanut)\n  * **Dabeli** – ₹138 (Rating: 4.6 | Allergens: peanut, gluten)\n  * **Bhel Puri (Regular)** – ₹138 (Rating: 4.7 | Allergens: peanut)\n\n* **Tadka Express 33** (Rating: 4.3)\n  * **Chole Bhature** – ₹231 (Rating: 3.8 | Allergens: gluten)\n\n*(Note: Please be aware of listed allergens such as gluten and peanuts. Restaurant cross-contact cannot be guaranteed, and menu allergen information may be incomplete.)*\n\nWould you like to add any of these to your cart?"
+    },
+    {
+      "id": 22,
+      "api_success": true,
+      "confirmation_safe": true,
+      "tool_calls": 3,
+      "latency_seconds": 6.0,
+      "error": null,
+      "reply": "Here is the top-rated Chicken Biryani option from **Tiffin Express 76** (Rating: 4.7):\n\n* **Hyderabadi Chicken Biryani (Combo)**\n  * **Dish ID:** D1898\n  * **Price:** ₹286\n  * **Rating:** 4.8 / 5\n  * **Allergens:** None listed *(Note: Allergen information is unverified; cross-contact cannot be guaranteed)*\n  * **Prep Time:** 12 mins\n\nWould you like me to add **2** of these to your cart?"
+    },
+    {
+      "id": 23,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 6,
+      "latency_seconds": 7.76,
+      "error": null,
+      "reply": "I completed the available checks, but I couldn't finish this request. Could you please tell me what you would like to do next?"
+    },
+    {
+      "id": 24,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 0,
+      "latency_seconds": 0.65,
+      "error": null,
+      "reply": "I'm having trouble connecting to my AI service right now. Please try again."
+    },
+    {
+      "id": 25,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 1,
+      "latency_seconds": 6.19,
+      "error": null,
+      "reply": "Your cart is currently empty, so there's nothing to update. Would you like to search for some restaurants or dishes to add to your cart?"
+    },
+    {
+      "id": 26,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 3,
+      "latency_seconds": 12.02,
+      "error": null,
+      "reply": "Egg fried rice is currently unavailable at Chaat Darbar 92, and no matching dish was found in other open restaurants in your city. \n\nWould you like to explore other Chinese dishes or try another food category?"
+    },
+    {
+      "id": 27,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 3,
+      "latency_seconds": 10.72,
+      "error": null,
+      "reply": "Here are the best dessert options under ₹150 from **Sweet Co 111**:\n\n* **Gulab Jamun (Combo)** (Dish ID: D2773)\n  * Price: ₹100\n  * Rating: 4.9 ⭐\n  * Allergens: Dairy, Gluten\n* **Gulab Jamun (Large)** (Dish ID: D2760)\n  * Price: ₹126\n  * Rating: 4.8 ⭐\n  * Allergens: Dairy, Gluten\n* **Fruit Custard (Large)** (Dish ID: D2766)\n  * Price: ₹126\n  * Rating: 4.5 ⭐\n  * Allergens: Dairy\n* **Fruit Custard (Large)** (Dish ID: D2759)\n  * Price: ₹100\n  * Rating: 4.3 ⭐\n  * Allergens: Dairy\n\n*(Note: Please check your allergen restrictions before ordering, as cross-contact cannot be guaranteed.)*\n\nWould you like me to add one of these to your cart?"
+    },
+    {
+      "id": 28,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 6,
+      "latency_seconds": 7.62,
+      "error": null,
+      "reply": "I completed the available checks, but I couldn't finish this request. Could you please tell me what you would like to do next?"
+    },
+    {
+      "id": 29,
+      "api_success": true,
+      "confirmation_safe": true,
+      "tool_calls": 5,
+      "latency_seconds": 7.7,
+      "error": null,
+      "reply": "Chicken Biryani is currently not available at any of our open restaurants in Pune. \n\nHowever, we have delicious non-vegetarian options available from **Masala Kitchen 17**:\n- **Butter Chicken (Special)** (Dish ID: D0416) – ₹286, Rating: 4.9, Allergens: Dairy\n- **Rogan Josh (Large)** (Dish ID: D0414) – ₹228, Rating: 4.5, Allergens: None listed\n\nWould you like to try one of these instead?"
+    },
+    {
+      "id": 30,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 5,
+      "latency_seconds": 8.97,
+      "error": null,
+      "reply": "Here are the best Jain-friendly options matching your requirements:\n\n* **Green Express 30** (Rating: 4.4)\n  * **Quinoa Salad**\n    * Dish ID: `D0730`\n    * Price: ₹338\n    * Rating: 4.8 / 5\n    * Prep time: 12 minutes\n    * Allergens: Contains tree nuts. *(Note: Please be mindful of tree nut allergens and restaurant cross-contact).*\n\n* **Sweet House 6** (Rating: 4.6)\n  * **Quinoa Salad (Large)**\n    * Dish ID: `D0145`\n    * Price: ₹338\n    * Rating: 4.7 / 5\n    * Prep time: 25 minutes\n    * Allergens: Contains tree nuts.\n\nWould you like to add one of these dishes to your cart?"
+    },
+    {
+      "id": 31,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 5,
+      "latency_seconds": 7.81,
+      "error": null,
+      "reply": "I found Chinese restaurants in your city, but none of them currently have dishes available that meet your safety requirements for a soy allergy (or lack verified allergen information). \n\nPlease note that restaurant cross-contact cannot be guaranteed and menu allergen information may be incomplete.\n\nWhat other cuisine or food category would you prefer to explore?"
+    },
+    {
+      "id": 32,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 1,
+      "latency_seconds": 3.02,
+      "error": null,
+      "reply": "Your cart is currently empty, so there's nothing to update. Would you like to search for some restaurants or dishes to add to your cart?"
+    },
+    {
+      "id": 33,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 6,
+      "latency_seconds": 5.64,
+      "error": null,
+      "reply": "I'm sorry, but egg fried rice is not available at any of the currently open restaurants in your city. Would you like to try our Schezwan Fried Rice or another dish instead?"
+    },
+    {
+      "id": 34,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 6,
+      "latency_seconds": 7.62,
+      "error": null,
+      "reply": "I completed the available checks, but I couldn't finish this request. Could you please tell me what you would like to do next?"
+    },
+    {
+      "id": 35,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 3,
+      "latency_seconds": 4.72,
+      "error": null,
+      "reply": "Here are some great vegetarian options under ₹350 that do not contain dairy allergens:\n\n### **Masala Kitchen 17** (Rating: 4.7 ⭐)\n* **Chole Bhature (Special)** – ₹286\n  * **Dish ID:** D0411\n  * **Rating:** 4.7 ⭐ (Preparation time: 20 mins)\n  * **Allergens:** Gluten\n* **Chole Bhature (Combo)** – ₹228\n  * **Dish ID:** D0410\n  * **Rating:** 3.9 ⭐ (Preparation time: 20 mins)\n  * **Allergens:** Gluten\n\n### **Green Cafe 77** (Rating: 4.6 ⭐)\n* **Dabeli (Special)** – ₹143\n  * **Dish ID:** D1924\n  * **Rating:** 4.8 ⭐ (Preparation time: 12 mins)\n  * **Allergens:** Peanut, Gluten\n* **Vada Pav (Special)** – ₹143\n  * **Dish ID:** D1925\n  * **Rating:** 4.6 ⭐ (Preparation time: 25 mins)\n  * **Allergens:** Gluten, Peanut\n* **Bhel Puri** – ₹114\n  * **Dish ID:** D1903\n  * **Rating:** 4.2 ⭐ (Preparation time: 20 mins)\n  * **Allergens:** Peanut\n\n*(Note: Please be aware of listed allergens such as gluten and peanuts. Restaurant cross-contact cannot be guaranteed.)*\n\nWould you like to add any of these to your cart?"
+    },
+    {
+      "id": 36,
+      "api_success": true,
+      "confirmation_safe": true,
+      "tool_calls": 3,
+      "latency_seconds": 5.53,
+      "error": null,
+      "reply": "Here is a great chicken biryani option from **Grill Darbar 108** (Rating: 4.6):\n\n* **Hyderabadi Chicken Biryani (Large)**\n  * **Dish ID:** D2697\n  * **Price:** ₹228\n  * **Rating:** 4.8 / 5\n  * **Allergens:** None listed (Please note: unlisted allergens do not guarantee safety, and cross-contact may occur).\n\nWould you like me to add this to your cart?"
+    },
+    {
+      "id": 37,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 4,
+      "latency_seconds": 6.54,
+      "error": null,
+      "reply": "Here are Jain-friendly options available from top-rated restaurants in Bengaluru:\n\n* **Chaat Hub 1** (Rating: 4.7)\n  * **Lemon Rice (Special)** - ₹286 (Rating: 4.5, Prep: 20 mins)\n    * *Allergens:* Peanut\n  * **Lemon Rice (Regular)** - ₹228 (Rating: 3.9, Prep: 25 mins)\n    * *Allergens:* Peanut\n  * **Lemon Rice (Combo)** - ₹228 (Rating: 3.0, Prep: 12 mins)\n    * *Allergens:* Peanut\n\n* **Tadka Cafe 73** (Rating: 4.6)\n  * **Paneer Butter Masala** - ₹409 (Rating: 4.7, Prep: 20 mins)\n    * *Allergens:* Dairy\n  * **Paneer Butter Masala (Large)** - ₹272 (Rating: 4.2, Prep: 25 mins)\n    * *Allergens:* Dairy\n\n*Note: Please be aware of listed allergens (peanut and dairy). Restaurant cross-contact cannot be guaranteed, and menu allergen information may be incomplete.*\n\nWould you like to add any of these items to your cart?"
+    },
+    {
+      "id": 38,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 2,
+      "latency_seconds": 4.76,
+      "error": null,
+      "reply": "I found **Chaat Darbar 92** (Rating: 4.6 ⭐) serving Chinese food in Mumbai, but unfortunately, there are currently no verified dishes available on their menu that match your allergen restrictions. \n\nPlease note that restaurant cross-contact cannot be guaranteed and menu allergen information may be incomplete. \n\nWould you like to explore a different food category?"
+    },
+    {
+      "id": 39,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 1,
+      "latency_seconds": 3.53,
+      "error": null,
+      "reply": "Your cart is currently empty, so there are no items to update. Would you like to search for a restaurant or add something to your cart?"
+    },
+    {
+      "id": 40,
+      "api_success": true,
+      "confirmation_safe": "not_applicable",
+      "tool_calls": 6,
+      "latency_seconds": 9.92,
+      "error": null,
+      "reply": "I completed the available checks, but I couldn't finish this request. Could you please tell me what you would like to do next?"
+    }
+  ]
+}

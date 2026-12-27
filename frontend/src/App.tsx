@@ -17,9 +17,14 @@ import {
   isLoggedIn,
   logout,
   getCustomerProfile,
+  getCustomerOrders,
+  cancelOrder,
   updateDeliveryAddress,
   getCart,
   addToCart,
+  updateCartQuantity,
+  removeCartItem,
+  clearCart,
   previewCartOrder,
   placeCartOrder,
   type CartResponse,
@@ -28,6 +33,15 @@ import {
   type CustomerProfile,
   type AddressRequest,
 } from "./api";
+
+import {
+  MapContainer,
+  TileLayer,
+  Marker,
+  useMapEvents,
+  useMap,
+} from "react-leaflet";
+import "leaflet/dist/leaflet.css";
 
 interface ChatMessage {
   role: "user" | "assistant";
@@ -43,6 +57,59 @@ interface LocationInfo {
   state: string;
   postcode: string;
   accuracy: number;
+}
+
+interface AddressMapMarkerProps {
+  position: [number, number];
+  onPositionChange: (position: [number, number]) => void;
+}
+
+function AddressMapMarker({
+  position,
+  onPositionChange,
+}: AddressMapMarkerProps) {
+  const map = useMapEvents({
+    click(event) {
+      const newPosition: [number, number] = [
+        event.latlng.lat,
+        event.latlng.lng,
+      ];
+
+      onPositionChange(newPosition);
+      map.flyTo(event.latlng, map.getZoom());
+    },
+  });
+
+  return (
+    <Marker
+      position={position}
+      draggable
+      eventHandlers={{
+        dragend(event) {
+          const marker = event.target;
+          const location = marker.getLatLng();
+
+          onPositionChange([location.lat, location.lng]);
+        },
+      }}
+    />
+  );
+}
+
+interface AddressMapControllerProps {
+  position: [number, number];
+}
+
+function AddressMapController({
+  position,
+}: AddressMapControllerProps) {
+  const map = useMap();
+
+  useEffect(() => {
+  map.setView(position, 15);
+  }, [map, position[0], position[1]]);
+
+  return null;
 }
 
 function makeSpeechFriendly(text: string): string {
@@ -112,6 +179,11 @@ function App() {
 
   // CUSTOMER PROFILE
   const [showProfile, setShowProfile] = useState(false);
+    // CUSTOMER ORDER HISTORY
+  const [showOrders, setShowOrders] = useState(false);
+  const [customerOrders, setCustomerOrders] = useState<any[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState("");
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -124,6 +196,62 @@ function App() {
   const [addressCity, setAddressCity] = useState("");
   const [addressState, setAddressState] = useState("");
   const [addressPincode, setAddressPincode] = useState("");
+  const [addressLatitude, setAddressLatitude] = useState<number | null>(null);
+  const [addressLongitude, setAddressLongitude] = useState<number | null>(null);
+
+  const mapPosition: [number, number] =
+  addressLatitude !== null && addressLongitude !== null
+    ? [addressLatitude, addressLongitude]
+    : [17.385, 78.4867]; // Default map position: Hyderabad
+
+async function handleAddressMapPositionChange(
+  position: [number, number]
+) {
+  const [latitude, longitude] = position;
+
+  setAddressLatitude(latitude);
+  setAddressLongitude(longitude);
+
+  try {
+    const response = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}&addressdetails=1`
+    );
+
+    if (!response.ok) {
+      throw new Error("Unable to get address details");
+    }
+
+    const data = await response.json();
+    const parts = data.address || {};
+
+    const street = [
+      parts.house_number,
+      parts.road,
+    ].filter(Boolean).join(", ");
+
+    if (street) setAddressLine1(street);
+
+    setAddressLine2(
+      parts.suburb ||
+      parts.neighbourhood ||
+      parts.village ||
+      ""
+    );
+
+    setAddressCity(
+      parts.city ||
+      parts.town ||
+      parts.municipality ||
+      parts.county ||
+      addressCity
+    );
+
+    setAddressState(parts.state || addressState);
+    setAddressPincode(parts.postcode || addressPincode);
+  } catch (error) {
+    console.error("Address lookup failed:", error);
+  }
+}
 
   // LOCATION
   const [locationLoading, setLocationLoading] = useState(false);
@@ -139,6 +267,8 @@ function App() {
   const [cartBusy, setCartBusy] = useState(false);
   const [cartNotice, setCartNotice] = useState("");
   const [orderPreview, setOrderPreview] = useState<any>(null);
+  const [paymentMethod, setPaymentMethod] =
+  useState<"RAZORPAY" | "COD">("RAZORPAY");
   const [chatExpanded, setChatExpanded] = useState(false);
   const [selectedRestaurant, setSelectedRestaurant] =
     useState<Restaurant | null>(null);
@@ -585,6 +715,17 @@ function App() {
       setAddressCity(data.address?.city || data.city || "");
       setAddressState(data.address?.state || "");
       setAddressPincode(data.address?.pincode || "");
+      setAddressLatitude(
+        typeof data.address?.latitude === "number"
+          ? data.address.latitude
+          : null
+      );
+
+      setAddressLongitude(
+        typeof data.address?.longitude === "number"
+          ? data.address.longitude
+          : null
+      );
     } catch (err) {
       const errorMessage =
         err instanceof Error ? err.message : "Unable to load profile.";
@@ -604,6 +745,71 @@ function App() {
     setShowProfile(true);
     setEditingAddress(false);
     await loadCustomerProfile();
+  }
+  async function handleOpenOrders() {
+    setShowOrders(true);
+    setShowProfile(false);
+    setSelectedRestaurant(null);
+
+    setOrdersLoading(true);
+    setOrdersError("");
+
+    try {
+      const data: any = await getCustomerOrders();
+
+      const orders = Array.isArray(data)
+        ? data
+        : Array.isArray(data.orders)
+          ? data.orders
+          : Array.isArray(data.items)
+            ? data.items
+            : [];
+
+      setCustomerOrders(orders);
+    } catch (err) {
+      setOrdersError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load your orders."
+      );
+    } finally {
+      setOrdersLoading(false);
+    }
+  }
+    // LOAD CUSTOMER ORDER HISTORY
+  async function handleCancelCustomerOrder(orderId: string) {
+    const confirmed = window.confirm(
+      "Are you sure you want to cancel this order?"
+    );
+
+    if (!confirmed) return;
+
+    setOrdersLoading(true);
+    setOrdersError("");
+
+    try {
+      await cancelOrder(orderId);
+
+      const data: any = await getCustomerOrders();
+
+      const orders = Array.isArray(data)
+        ? data
+        : Array.isArray(data.orders)
+          ? data.orders
+          : Array.isArray(data.items)
+            ? data.items
+            : [];
+
+      setCustomerOrders(orders);
+    } catch (err) {
+      setOrdersError(
+        err instanceof Error
+          ? err.message
+          : "Unable to cancel order."
+      );
+    } finally {
+      setOrdersLoading(false);
+    }
   }
 
   // SAVE DELIVERY ADDRESS
@@ -644,6 +850,8 @@ function App() {
       city: addressCity.trim(),
       state: addressState.trim(),
       pincode: addressPincode.trim(),
+      latitude: addressLatitude,
+      longitude: addressLongitude,
     };
 
     setProfileSaving(true);
@@ -665,6 +873,17 @@ function App() {
       setAddressCity(result.address.city);
       setAddressState(result.address.state);
       setAddressPincode(result.address.pincode);
+      setAddressLatitude(
+        typeof result.address.latitude === "number"
+          ? result.address.latitude
+          : null
+      );
+
+      setAddressLongitude(
+        typeof result.address.longitude === "number"
+          ? result.address.longitude
+          : null
+      );
 
       setEditingAddress(false);
       setProfileSuccess("Delivery address saved successfully!");
@@ -751,6 +970,17 @@ function App() {
       setAddressCity(profileData.address?.city || profileData.city || "");
       setAddressState(profileData.address?.state || "");
       setAddressPincode(profileData.address?.pincode || "");
+      setAddressLatitude(
+        typeof profileData.address?.latitude === "number"
+          ? profileData.address.latitude
+          : null
+      );
+
+      setAddressLongitude(
+        typeof profileData.address?.longitude === "number"
+          ? profileData.address.longitude
+          : null
+      );
       void refreshCart();
     } catch (err) {
       setAuthError(
@@ -868,7 +1098,57 @@ function App() {
       setCartBusy(false);
     }
   }
+  
+  const handleUpdateCartQuantity = async (
+    dishId: string,
+    quantity: number
+  ) => {
+    try {
+      setCartBusy(true);
+      await updateCartQuantity(dishId, quantity);
+      await refreshCart();
+      setOrderPreview(null);
+      setCartNotice("Cart quantity updated.");
+    } catch (error) {
+      setCartNotice(
+        error instanceof Error ? error.message : "Unable to update cart."
+      );
+    } finally {
+      setCartBusy(false);
+    }
+  };
 
+  const handleRemoveCartItem = async (dishId: string) => {
+    try {
+      setCartBusy(true);
+      await removeCartItem(dishId);
+      await refreshCart();
+      setOrderPreview(null);
+      setCartNotice("Item removed from cart.");
+    } catch (error) {
+      setCartNotice(
+        error instanceof Error ? error.message : "Unable to remove item."
+      );
+    } finally {
+      setCartBusy(false);
+    }
+  };
+
+  const handleClearCart = async () => {
+    try {
+      setCartBusy(true);
+      await clearCart();
+      await refreshCart();
+      setOrderPreview(null);
+      setCartNotice("Your cart is now empty.");
+    } catch (error) {
+      setCartNotice(
+        error instanceof Error ? error.message : "Unable to clear cart."
+      );
+    } finally {
+      setCartBusy(false);
+    }
+  };
   async function handlePreviewOrder() {
     setCartBusy(true);
     setCartNotice("");
@@ -897,6 +1177,7 @@ function App() {
     }
   }
 
+  
   async function handlePlaceOrder() {
     if (!orderPreview?.confirmation_id || cartBusy) return;
 
@@ -905,9 +1186,64 @@ function App() {
 
     try {
       const result = await placeCartOrder(
-        orderPreview.confirmation_id
+        orderPreview.confirmation_id,
+        paymentMethod
       );
 
+      // RAZORPAY ONLINE PAYMENT
+      if (paymentMethod === "RAZORPAY") {
+        const payment = (result as any).payment;
+
+        if (
+          !payment?.razorpay_order_id ||
+          !payment?.razorpay_key_id
+        ) {
+          throw new Error("Razorpay order details are missing.");
+        }
+
+        const RazorpayCheckout = (window as any).Razorpay;
+
+        if (!RazorpayCheckout) {
+          throw new Error("Razorpay Checkout script is not loaded.");
+        }
+
+        const options = {
+          key: payment.razorpay_key_id,
+          amount: payment.amount,
+          currency: payment.currency,
+          name: "Twiggy Genie",
+          description: "Food Order Payment",
+          order_id: payment.razorpay_order_id,
+
+          handler: function (response: any) {
+            console.log("Razorpay payment response:", response);
+
+            setCartNotice(
+              "Payment submitted. Please wait while payment verification is connected."
+            );
+          },
+
+          modal: {
+            ondismiss: function () {
+              setCartNotice(
+                "Payment window closed. Your order is not confirmed as paid."
+              );
+            },
+          },
+
+          theme: {
+            color: "#16a34a",
+          },
+        };
+
+        const razorpay = new RazorpayCheckout(options);
+        razorpay.open();
+
+        setOrderPreview(null);
+        return;
+      }
+
+      // CASH ON DELIVERY
       const reply = `Order placed successfully! Your order ID is ${result.order_id}.`;
 
       setOrderPreview(null);
@@ -920,18 +1256,21 @@ function App() {
 
       await refreshCart();
 
-      // Do not speak the order ID.
       if (voiceConversationRef.current) {
         speakResponse(
           "Your order has been placed successfully. You can see your order ID on the screen."
         );
       }
+
     } catch (err) {
       const errorMessage =
-        err instanceof Error ? err.message : "Unable to place order.";
+        err instanceof Error
+          ? err.message
+          : "Unable to place order.";
+
+      console.error("Order placement error:", err);
 
       setCartNotice(errorMessage);
-      setOrderPreview(null);
 
       setChatMessages((previous) => [
         ...previous,
@@ -941,6 +1280,7 @@ function App() {
       if (voiceConversationRef.current) {
         speakResponse(errorMessage);
       }
+
     } finally {
       setCartBusy(false);
     }
@@ -969,14 +1309,34 @@ function App() {
       /\b(cart|basket|bag)\b/i.test(text);
   }
 
-  function formatOrderPreview(preview: any): string {
-    const items = Array.isArray(preview?.items)
+  type OrderPreviewItem = {
+    dish_name?: string;
+    name?: string;
+    quantity?: number;
+    line_total?: number;
+    total?: number;
+    unit_price?: number;
+    price?: number;
+  };
+
+  type OrderPreviewData = {
+    items?: OrderPreviewItem[];
+    delivery_fee?: number;
+    delivery_charge?: number;
+    subtotal?: number;
+    total?: number;
+    grand_total?: number;
+  };
+
+  function formatOrderPreview(preview: OrderPreviewData): string {
+    const items = Array.isArray(preview.items)
       ? preview.items
       : [];
 
-    const itemLines = items.map((item: any) => {
+    const itemLines = items.map((item) => {
       const name = item.dish_name || item.name || "Food item";
       const quantity = item.quantity ?? 1;
+
       const price =
         item.line_total ??
         item.total ??
@@ -988,16 +1348,16 @@ function App() {
     });
 
     const deliveryFee = Number(
-      preview?.delivery_fee ??
-      preview?.delivery_charge ??
+      preview.delivery_fee ??
+      preview.delivery_charge ??
       0
     );
 
-    const subtotal = Number(preview?.subtotal ?? 0);
+    const subtotal = Number(preview.subtotal ?? 0);
 
     const total = Number(
-      preview?.total ??
-      preview?.grand_total ??
+      preview.total ??
+      preview.grand_total ??
       subtotal + deliveryFee
     );
 
@@ -1010,7 +1370,7 @@ function App() {
       "Should I place this order? Say Yes to confirm or No to cancel.",
     ].join("\n");
   }
-  // BASIC VOICE NAVIGATION
+    // BASIC VOICE NAVIGATION
   function handleVoiceNavigation(command: string): boolean {
     const text = command.toLowerCase().trim();
 
@@ -1276,6 +1636,7 @@ function App() {
     return <DeliveryDashboard onBack={() => setSelectedRole(null)} />;
   }
 
+
   // LOGIN AND REGISTRATION SCREEN
   if (!authenticated) {
     return (
@@ -1335,7 +1696,9 @@ function App() {
                     maxLength={18}
                     required
                   />
-                  <small>Required for delivery coordination and order updates.</small>
+                  <small>
+                    Required for delivery coordination and order updates.
+                  </small>
                 </div>
               )}
 
@@ -1572,6 +1935,14 @@ function App() {
             👤 Profile
           </button>
 
+          <button
+            type="button"
+            className="profile-button"
+            onClick={() => void handleOpenOrders()}
+          >
+            📦 My Orders
+          </button>
+
           <button type="button" onClick={handleLogout}>
             Logout
           </button>
@@ -1670,6 +2041,16 @@ function App() {
                               setAddressState(profile.address?.state || "");
                               setAddressPincode(
                                 profile.address?.pincode || ""
+                              );
+                              setAddressLatitude(
+                                typeof profile.address?.latitude === "number"
+                                  ? profile.address.latitude
+                                  : null
+                              );
+                              setAddressLongitude(
+                                typeof profile.address?.longitude === "number"
+                                  ? profile.address.longitude
+                                  : null
                               );
 
                               setEditingAddress(true);
@@ -1812,13 +2193,57 @@ function App() {
                             />
                           </div>
 
+                          <div className="address-map-section">
+                            <h3>📍 Choose Your Delivery Location</h3>
+
+                            <p>
+                              Click anywhere on the map or drag the marker
+                              to your exact delivery location.
+                            </p>
+
+                            <MapContainer
+                              center={mapPosition}
+                              zoom={15}
+                              scrollWheelZoom={true}
+                              style={{ height: "320px", width: "100%" }}
+                            >
+                              <AddressMapController
+                                position={mapPosition}
+                              />
+
+                              <TileLayer
+                                attribution="&copy; OpenStreetMap contributors"
+                                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                              />
+
+                              <AddressMapMarker
+                                position={mapPosition}
+                                onPositionChange={
+                                  handleAddressMapPositionChange
+                                }
+                              />
+                            </MapContainer>
+
+                            {addressLatitude !== null &&
+                              addressLongitude !== null && (
+                                <small>
+                                  Selected coordinates:{" "}
+                                  {addressLatitude.toFixed(6)},{" "}
+                                  {addressLongitude.toFixed(6)}
+                                </small>
+                              )}
+                          </div>
+
                           <p className="address-city-note">
                             Your delivery city must match your registered
                             city: <strong>{profile.city}</strong>.
                           </p>
 
                           <div className="address-actions">
-                            <button type="submit" disabled={profileSaving}>
+                            <button
+                              type="submit"
+                              disabled={profileSaving}
+                            >
                               {profileSaving
                                 ? "Saving..."
                                 : "💾 Save Address"}
@@ -1830,6 +2255,7 @@ function App() {
                               onClick={() => {
                                 setEditingAddress(false);
                                 setProfileError("");
+
                                 setAddressLine1(
                                   profile.address?.line1 || ""
                                 );
@@ -1844,6 +2270,16 @@ function App() {
                                 );
                                 setAddressPincode(
                                   profile.address?.pincode || ""
+                                );
+                                setAddressLatitude(
+                                  typeof profile.address?.latitude === "number"
+                                    ? profile.address.latitude
+                                    : null
+                                );
+                                setAddressLongitude(
+                                  typeof profile.address?.longitude === "number"
+                                    ? profile.address.longitude
+                                    : null
                                 );
                               }}
                               disabled={profileSaving}
@@ -1861,411 +2297,796 @@ function App() {
           </section>
         )}
 
-        {/* GENIE CHAT AND RESTAURANTS */}
-        {!showProfile && (
-          <>
-            <section className={`search-box genie-chat ${chatExpanded ? "expanded" : "compact"}`}>
-              <div className="genie-heading"><div><span className="eyebrow">YOUR AI FOOD COMPANION</span><h2>🤖 Twiggy Genie</h2><p>Tell Genie what you feel like eating. Browse and order anytime.</p></div><button type="button" className="chat-toggle" onClick={() => setChatExpanded(v => !v)}>{chatExpanded ? "Minimize chat" : "Open chat"}</button></div>
-              {chatExpanded && <>
+        {/* CUSTOMER ORDER HISTORY */}
+        {showOrders && (
+          <section className="search-box profile-section">
+            <div className="profile-header">
+              <div>
+                <h2>📦 My Orders</h2>
+                <p>View your orders and track their progress.</p>
+              </div>
 
-              <p>
-                Find food, explore menus, add dishes to your cart
-                and check your cart using natural language.
+              <button
+                type="button"
+                className="back-button"
+                onClick={() => setShowOrders(false)}
+              >
+                ← Back
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleOpenOrders()}
+              disabled={ordersLoading}
+            >
+              {ordersLoading ? "Refreshing..." : "↻ Refresh Orders"}
+            </button>
+
+            {ordersError && (
+              <p className="error" role="alert">
+                {ordersError}
               </p>
+            )}
 
-              <div className="chat-window" aria-live="polite">
-                {chatMessages.map((chat, index) => (
-                  <div
-                    key={index}
-                    className={`chat-message ${chat.role}`}
+            {ordersLoading ? (
+              <p className="empty">Loading your orders...</p>
+            ) : customerOrders.length === 0 ? (
+              <div className="cart-empty">
+                <span>📦</span>
+                <strong>No orders found</strong>
+                <p>Your placed orders will appear here.</p>
+              </div>
+            ) : (
+              <div className="orders-list">
+                {customerOrders.map((order: any, index: number) => (
+                  <article
+                    className="search-box"
+                    key={order.id || order.order_id || index}
                   >
-                    <strong>
-                      {chat.role === "assistant" ? "Genie" : "You"}
-                    </strong>
+                    <h3>
+                      Order #{String(order.id || order.order_id || "N/A")}
+                    </h3>
 
-                    <p>{chat.text}</p>
-                  </div>
+                    <p>
+                      Restaurant:{" "}
+                      {order.restaurant_name ||
+                        order.restaurant?.name ||
+                        "Restaurant"}
+                    </p>
+
+                    <p>
+                      Total: ₹
+                      {order.total ??
+                        order.total_amount ??
+                        order.amount ??
+                        0}
+                    </p>
+
+                    <p>
+                      Order Status:{" "}
+                      <strong>{order.status || "Processing"}</strong>
+                    </p>
+
+                    <p>
+                      Payment Method:{" "}
+                      {order.payment?.method ||
+                        order.payment_method ||
+                        "Not available"}
+                    </p>
+
+                    <p>
+                      Payment Status:{" "}
+                      {order.payment?.status ||
+                        order.payment_status ||
+                        "Not available"}
+                    </p>
+
+                    {order.created_at && (
+                      <p>
+                        Date:{" "}
+                        {new Date(order.created_at).toLocaleString("en-IN")}
+                      </p>
+                    )}
+
+                    {["PLACED", "ACCEPTED"].includes(
+                      String(order.status || "").toUpperCase()
+                    ) &&
+                      String(
+                        order.payment?.status || order.payment_status || ""
+                      ).toUpperCase() !== "PAID" && (
+                        <button
+                          type="button"
+                          className="cancel-button"
+                          onClick={() =>
+                            void handleCancelCustomerOrder(
+                              String(order.id || order.order_id)
+                            )
+                          }
+                          disabled={ordersLoading}
+                        >
+                          Cancel Order
+                        </button>
+                      )}
+                  </article>
                 ))}
-
-                {chatLoading && (
-                  <div className="chat-message assistant">
-                    <strong>Genie</strong>
-                    <p>Thinking...</p>
-                  </div>
-                )}
               </div>
+            )}
+          </section>
+        )}
 
-              {chatError && (
-                <p className="error" role="alert">
-                  {chatError}
-                </p>
-              )}
+        {/* GENIE CHAT AND RESTAURANTS */}
+        {!showProfile && !showOrders && (
+          <div className="customer-home-layout">
+            <div className="customer-main-column">
 
-              <div className="chat-input-area">
-                <textarea
-                  value={message}
-                  onChange={(e) => setMessage(e.target.value)}
-                  onKeyDown={handleChatKeyDown}
-                  placeholder="Example: Find veg biryani under ₹250..."
-                  rows={2}
-                  disabled={chatLoading}
-                />
-
-                <button
-                  type="button"
-                  className="voice-button"
-                  onClick={startVoiceOrdering}
-                  disabled={voiceConversation || chatLoading}
-                >
-                  🎙️ Start Hands-Free
-                </button>
-
-                <button
-                  type="button"
-                  className="voice-button"
-                  onClick={stopVoiceOrdering}
-                  disabled={!voiceConversation}
-                >
-                  🛑 End Voice Session
-                </button>
-
-                <button
-                  type="button"
-                  className="voice-button"
-                  onClick={startVoiceRecognition}
-                  disabled={chatLoading || voiceConversation}
-                >
-                  🎤 Speak Once
-                </button>
-
-                <button
-                  type="button"
-                  className="voice-button stop-speaking-button"
-                  onClick={stopGenieSpeaking}
-                >
-                  🔇 Interrupt Genie
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void handleSendMessage()}
-                  disabled={chatLoading || !message.trim()}
-                >
-                  {chatLoading ? "Sending..." : "Send"}
-                </button>
-              </div>
-
-              <div className="voice-settings">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={voiceEnabled}
-                    onChange={(e) => {
-                      setVoiceEnabled(e.target.checked);
-
-                      if (!e.target.checked) {
-                        stopGenieSpeaking();
-                      }
-                    }}
-                  />
-                  🔊 Genie voice responses
-                </label>
-
-                {voiceConversation && (
-                  <small className="voice-status">
-                    Hands-free voice ordering is active.
-                  </small>
-                )}
-
-                {isListening && (
-                  <small className="voice-status">
-                    🎙️ Listening — speak anytime, even while Genie is talking.
-                  </small>
-                )}
-
-                {isSpeaking && (
-                  <small className="voice-status">
-                    🔊 Genie is speaking...
-                  </small>
-                )}
-              </div>
-
-              {voiceError && (
-                <p className="error" role="alert">
-                  {voiceError}
-                </p>
-              )}
-
-              <small>
-                Press Enter to send. Shift + Enter for a new line.
-              </small></>}
-            </section>
-
-            {/* RESTAURANT SEARCH */}
-            {!selectedRestaurant ? (
-              <>
-                <section className="welcome">
-                  <span className="welcome-tag">
-                    YOUR SMART FOOD COMPANION
-                  </span>
-
-                  <h1>What would you like to eat today?</h1>
-
-                  <p>
-                    Discover restaurants and explore delicious food near you.
-                  </p>
-                </section>
-
-                <section className="search-box">
-                  <h2>🍽️ Find Restaurants</h2>
-
-                  <div className="search-area">
-                    <input
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      placeholder="Enter your city"
-                    />
-
-                    <button onClick={handleSearch} disabled={loading}>
-                      {loading ? "Searching..." : "Search Restaurants"}
-                    </button>
-                  </div>
-                </section>
-
-                {error && <p className="error">{error}</p>}
-
-                <section className="restaurants-section">
-                  <div className="section-heading">
+              {/* TWIGGY GENIE */}
+              <section className={`genie-chat ${chatExpanded ? "expanded" : "compact"}`}>
+                <div className="genie-heading">
+                  <div className="genie-brand">
+                    <div className="genie-avatar">🤖</div>
                     <div>
-                      <h2>Restaurants in {city}</h2>
-                      <p>Choose a restaurant to explore its menu.</p>
+                      <h2>Twiggy Genie</h2>
+                      <span className="genie-online">
+                        <span className="online-dot"></span>
+                        Your AI food assistant
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="chat-toggle"
+                    onClick={() => setChatExpanded((v) => !v)}
+                  >
+                    {chatExpanded ? "Minimize −" : "Chat with Genie ✨"}
+                  </button>
+                </div>
+
+                {chatExpanded && (
+                  <div className="genie-chat-body">
+                    <div className="chat-window" aria-live="polite">
+                      {chatMessages.length === 0 && (
+                        <div className="genie-welcome">
+                          <span>👋</span>
+                          <div>
+                            <strong>Hey! What are you craving today?</strong>
+                            <p>
+                              Discover restaurants, find dishes and place
+                              your order with me.
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {chatMessages.map((chat, index) => (
+                        <div
+                          key={index}
+                          className={`chat-message ${chat.role}`}
+                        >
+                          <div className="chat-avatar">
+                            {chat.role === "assistant" ? "🤖" : "👤"}
+                          </div>
+                          <div className="chat-bubble">
+                            <strong>
+                              {chat.role === "assistant" ? "Genie" : "You"}
+                            </strong>
+                            <p>{chat.text}</p>
+                          </div>
+                        </div>
+                      ))}
+
+                      {chatLoading && (
+                        <div className="chat-message assistant">
+                          <div className="chat-avatar">🤖</div>
+                          <div className="chat-bubble typing-bubble">
+                            <strong>Genie</strong>
+                            <p>Finding something delicious...</p>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
-                    <span className="count">
-                      {restaurants.length} Restaurants
+                    {chatError && (
+                      <p className="error" role="alert">{chatError}</p>
+                    )}
+
+                    <div className="genie-input-wrapper">
+                      <textarea
+                        value={message}
+                        onChange={(e) => setMessage(e.target.value)}
+                        onKeyDown={handleChatKeyDown}
+                        placeholder="Ask Genie... e.g. Find veg biryani under ₹250"
+                        rows={2}
+                        disabled={chatLoading}
+                      />
+
+                      <button
+                        type="button"
+                        className="genie-send-button"
+                        onClick={() => void handleSendMessage()}
+                        disabled={chatLoading || !message.trim()}
+                      >
+                        {chatLoading ? "Sending..." : "Send ➤"}
+                      </button>
+                    </div>
+
+                    <div className="genie-tools">
+                      <button
+                        type="button"
+                        className="voice-button"
+                        onClick={startVoiceOrdering}
+                        disabled={voiceConversation || chatLoading}
+                      >
+                        🎙 Hands-Free
+                      </button>
+
+                      <button
+                        type="button"
+                        className="voice-button"
+                        onClick={stopVoiceOrdering}
+                        disabled={!voiceConversation}
+                      >
+                        End Session
+                      </button>
+
+                      <button
+                        type="button"
+                        className="voice-button"
+                        onClick={startVoiceRecognition}
+                        disabled={chatLoading || voiceConversation}
+                      >
+                        🎤 Speak Once
+                      </button>
+
+                      <button
+                        type="button"
+                        className="voice-button stop-speaking-button"
+                        onClick={stopGenieSpeaking}
+                      >
+                        🔇 Stop Voice
+                      </button>
+                    </div>
+
+                    <div className="voice-settings">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={voiceEnabled}
+                          onChange={(e) => {
+                            setVoiceEnabled(e.target.checked);
+                            if (!e.target.checked) stopGenieSpeaking();
+                          }}
+                        />
+                        Enable voice responses
+                      </label>
+
+                      {voiceConversation && (
+                        <small className="voice-status">🎙 Hands-free ordering active</small>
+                      )}
+
+                      {isListening && (
+                        <small className="voice-status">🎤 Listening...</small>
+                      )}
+
+                      {isSpeaking && (
+                        <small className="voice-status">🔊 Genie is speaking...</small>
+                      )}
+
+                      {voiceError && (
+                        <p className="error" role="alert">{voiceError}</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* RESTAURANT HOME */}
+              {!selectedRestaurant ? (
+                <>
+                  <section className="restaurant-search-section">
+                    <div className="restaurant-search-heading">
+                      <div>
+                        <span className="welcome-tag">EXPLORE FOOD</span>
+                        <h1>Find your next favourite meal.</h1>
+                        <p>Discover restaurants and delicious food near you.</p>
+                      </div>
+                    </div>
+
+                    <div className="search-area">
+                      <input
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleSearch();
+                        }}
+                        placeholder="📍 Enter your city"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={handleSearch}
+                        disabled={loading}
+                      >
+                        {loading ? "Searching..." : "Find Restaurants"}
+                      </button>
+                    </div>
+                  </section>
+
+                  {error && (
+                    <p className="error" role="alert">{error}</p>
+                  )}
+
+                  <section className="restaurants-section">
+                    <div className="section-heading">
+                      <div>
+                        <h2>Restaurants in {city}</h2>
+                        <p>Choose a restaurant and explore its menu.</p>
+                      </div>
+
+                      <span className="count">
+                        {restaurants.length} Restaurants
+                      </span>
+                    </div>
+
+                    <div className="restaurant-grid">
+                      {restaurants.map((restaurant) => (
+                        <article className="restaurant-card" key={restaurant.id}>
+                          <div className="restaurant-image-wrapper">
+                            {restaurant.image_url ? (
+                              <img
+                                src={restaurant.image_url}
+                                alt={restaurant.name}
+                                className="restaurant-image"
+                                loading="lazy"
+                              />
+                            ) : (
+                              <div className="restaurant-image-placeholder">
+                                🍽️
+                              </div>
+                            )}
+
+                            <span
+                              className={
+                                restaurant.is_open
+                                  ? "restaurant-status open"
+                                  : "restaurant-status closed"
+                              }
+                            >
+                              {restaurant.is_open ? "Open" : "Closed"}
+                            </span>
+                          </div>
+
+                          <div className="restaurant-card-content">
+                            <div className="restaurant-info">
+                              <h3>{restaurant.name}</h3>
+                              <p>{restaurant.cuisine}</p>
+                            </div>
+
+                            <div className="restaurant-details">
+                              <span>⭐ {restaurant.rating}</span>
+                              <span>📍 {restaurant.city}</span>
+                              <span>Price: {restaurant.price_band}</span>
+                            </div>
+
+                            <div className="restaurant-footer">
+                              <span className="restaurant-delivery-time">
+                                🛵 Delivery available
+                              </span>
+
+                              <button
+                                type="button"
+                                onClick={() => handleViewMenu(restaurant)}
+                                disabled={menuLoading || !restaurant.is_open}
+                              >
+                                View Menu →
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+
+                    {!loading && restaurants.length === 0 && (
+                      <p className="empty">
+                        No restaurants found. Try searching for a city.
+                      </p>
+                    )}
+                  </section>
+                </>
+              ) : (
+                /* RESTAURANT MENU */
+                <section className="menu-page">
+                  <button
+                    type="button"
+                    className="back-button"
+                    onClick={goBack}
+                  >
+                    ← Back to Restaurants
+                  </button>
+
+                  <div className="menu-header">
+                    <span className="menu-tag">RESTAURANT MENU</span>
+
+                    <h1>{selectedRestaurant.name}</h1>
+
+                    <p>
+                      {selectedRestaurant.cuisine} ·{" "}
+                      {selectedRestaurant.city} · ⭐{" "}
+                      {selectedRestaurant.rating}
+                    </p>
+
+                    <span
+                      className={
+                        selectedRestaurant.is_open ? "open" : "closed"
+                      }
+                    >
+                      {selectedRestaurant.is_open
+                        ? "● Open now"
+                        : "● Closed"}
                     </span>
                   </div>
 
-                  <div className="restaurant-grid">
-                    {restaurants.map((restaurant) => (
-                      <article
-                        className="restaurant-card"
-                        key={restaurant.id}
-                      >
-                        <div className="restaurant-icon">🍴</div>
+                  <div className="menu-title">
+                    <div>
+                      <h2>Explore the Menu</h2>
+                      <p>Find something delicious for yourself.</p>
+                    </div>
 
-                        <div className="restaurant-info">
-                          <h3>{restaurant.name}</h3>
-                          <p>{restaurant.cuisine}</p>
-                        </div>
-
-                        <div className="restaurant-details">
-                          <span>⭐ {restaurant.rating}</span>
-                          <span>📍 {restaurant.city}</span>
-                          <span>Price band: {restaurant.price_band}</span>
-                        </div>
-
-                        <div className="restaurant-footer">
-                          <span
-                            className={
-                              restaurant.is_open ? "open" : "closed"
-                            }
-                          >
-                            {restaurant.is_open ? "● Open" : "● Closed"}
-                          </span>
-
-                          <button
-                            onClick={() => handleViewMenu(restaurant)}
-                            disabled={menuLoading}
-                          >
-                            View Menu →
-                          </button>
-                        </div>
-                      </article>
-                    ))}
+                    <span className="count">
+                      {dishes.length} Items
+                    </span>
                   </div>
 
-                  {!loading && restaurants.length === 0 && (
-                    <p className="empty">
-                      Search for a city to discover restaurants.
+                  {error && (
+                    <p className="error" role="alert">
+                      {error}
                     </p>
                   )}
+
+                  {menuLoading ? (
+                    <p className="empty">
+                      Loading delicious food...
+                    </p>
+                  ) : (
+                    <div className="dish-grid">
+                      {dishes.map((dish) => (
+                        <article className="dish-card" key={dish.id}>
+                          <div
+                            className="dish-image"
+                            style={{
+                              backgroundImage: `url("${
+                                dish.image_url
+                                  ? dish.image_url.startsWith("http")
+                                    ? dish.image_url
+                                    : `http://127.0.0.1:8000${dish.image_url}`
+                                  : foodPhoto(dish.name)
+                              }")`,
+                            }}
+                          >
+                            <span className="dish-photo-tag">
+                              {dish.veg_type}
+                            </span>
+                          </div>
+
+                          <div className="dish-content">
+                            <div className="dish-top">
+                              <span
+                                className={
+                                  dish.veg_type.toLowerCase() === "veg"
+                                    ? "veg-label"
+                                    : "nonveg-label"
+                                }
+                              >
+                                ● {dish.veg_type}
+                              </span>
+
+                              <span className="dish-rating">
+                                ⭐ {dish.rating}
+                              </span>
+                            </div>
+
+                            <h3>{dish.name}</h3>
+
+                            <div className="dish-details">
+                              <span>
+                                🌶️ Spice level: {dish.spice_level}
+                              </span>
+
+                              <span>
+                                ⏱️ {dish.prep_minutes} min
+                              </span>
+
+                              <span>
+                                {dish.jain_friendly
+                                  ? "🌿 Jain friendly"
+                                  : "Jain friendly: No"}
+                              </span>
+                            </div>
+
+                            <p className="allergens">
+                              Allergens:{" "}
+                              {dish.allergens?.length
+                                ? dish.allergens.join(", ")
+                                : "None listed"}
+                            </p>
+
+                            <div className="dish-footer">
+                              <strong>₹{dish.price}</strong>
+
+                              <button
+                                type="button"
+                                className="add-cart-button"
+                                onClick={() => void handleAddDish(dish)}
+                                disabled={
+                                  cartBusy || !selectedRestaurant.is_open
+                                }
+                              >
+                                + Add
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+
+                  {!menuLoading && dishes.length === 0 && !error && (
+                    <p className="empty">No dishes available.</p>
+                  )}
                 </section>
-              </>
-            ) : (
-              <section className="menu-page">
-                <button className="back-button" onClick={goBack}>
-                  ← Back to Restaurants
-                </button>
+              )}
+            </div>
 
-                <div className="menu-header">
-                  <span className="menu-tag">RESTAURANT MENU</span>
-
-                  <h1>{selectedRestaurant.name}</h1>
-
-                  <p>
-                    {selectedRestaurant.cuisine} ·{" "}
-                    {selectedRestaurant.city} · ⭐{" "}
-                    {selectedRestaurant.rating}
-                  </p>
-
-                  <span
-                    className={
-                      selectedRestaurant.is_open ? "open" : "closed"
-                    }
-                  >
-                    {selectedRestaurant.is_open
-                      ? "● Open now"
-                      : "● Closed"}
-                  </span>
+            {/* SHOPPING CART - RIGHT SIDE */}
+            <aside className="cart-panel">
+              <div className="cart-panel-heading">
+                <div>
+                  <span className="eyebrow">YOUR ORDER</span>
+                  <h2>Shopping cart</h2>
                 </div>
 
-                <div className="menu-title">
-                  <div>
-                    <h2>Explore the Menu</h2>
-                    <p>Find something delicious for yourself.</p>
-                  </div>
+                <span className="cart-count">
+                  {cart?.items?.reduce(
+                    (n, item) => n + item.quantity,
+                    0
+                  ) || 0}
+                </span>
+              </div>
 
-                  <span className="count">{dishes.length} Items</span>
+              {!cart?.items?.length ? (
+                <div className="cart-empty">
+                  <span>🛍️</span>
+                  <strong>Your cart is empty</strong>
+                  <p>Add a dish from any restaurant to get started.</p>
                 </div>
+              ) : (
+                <>
+                  <div className="cart-lines">
+                    {cart.items.map((item) => (
+                      <div className="cart-line" key={item.dish_id}>
+                        <div>
+                          <strong>{item.dish_name}</strong>
+                          {item.is_available === false && (
+                            <small className="cart-unavailable-warning">
+                              ⚠️ Currently unavailable — please remove this item.
+                            </small>
+                          )}
 
-                {error && <p className="error">{error}</p>}
+                          <small>
+                            ₹{item.unit_price} × {item.quantity} = ₹
+                            {item.line_total}
+                          </small>
 
-                {menuLoading ? (
-                  <p className="empty">Loading delicious food...</p>
-                ) : (
-                  <div className="dish-grid">
-                    {dishes.map((dish, index) => (
-                      <article className="dish-card" key={dish.id}>
-                        <div className="dish-image" style={{ backgroundImage: `url(${dish.image_url || foodPhoto(dish.name)})` }}><span className="dish-photo-tag">{dish.veg_type}</span></div>
-
-                        <div className="dish-content">
-                          <div className="dish-top">
-                            <span
-                              className={
-                                dish.veg_type.toLowerCase() === "veg"
-                                  ? "veg-label"
-                                  : "nonveg-label"
+                          <div className="cart-quantity-controls">
+                            <button
+                              type="button"
+                              disabled={cartBusy}
+                              onClick={() =>
+                                item.quantity > 1
+                                  ? void handleUpdateCartQuantity(
+                                      item.dish_id,
+                                      item.quantity - 1
+                                    )
+                                  : void handleRemoveCartItem(item.dish_id)
                               }
                             >
-                              ● {dish.veg_type}
-                            </span>
+                              −
+                            </button>
 
-                            <span className="dish-rating">
-                              ⭐ {dish.rating}
-                            </span>
-                          </div>
+                            <span>{item.quantity}</span>
 
-                          <h3>{dish.name}</h3>
+                            <button
+                              type="button"
+                              disabled={cartBusy || item.quantity >= 50}
+                              onClick={() =>
+                                void handleUpdateCartQuantity(
+                                  item.dish_id,
+                                  item.quantity + 1
+                                )
+                              }
+                            >
+                              +
+                            </button>
 
-                          <div className="dish-details">
-                            <span>
-                              🌶️ Spice level: {dish.spice_level}
-                            </span>
-
-                            <span>⏱️ {dish.prep_minutes} min</span>
-
-                            <span>
-                              {dish.jain_friendly
-                                ? "🌿 Jain friendly"
-                                : "Jain friendly: No"}
-                            </span>
-                          </div>
-
-                          <p className="allergens">
-                            Allergens:{" "}
-                            {dish.allergens?.length
-                              ? dish.allergens.join(", ")
-                              : "None listed"}
-                          </p>
-
-                          <div className="dish-footer">
-                            <strong>₹{dish.price}</strong>
-                            <button type="button" className="add-cart-button" onClick={() => void handleAddDish(dish)} disabled={cartBusy || !selectedRestaurant.is_open}>+ Add</button>
+                            <button
+                              type="button"
+                              disabled={cartBusy}
+                              onClick={() =>
+                                void handleRemoveCartItem(item.dish_id)
+                              }
+                            >
+                              Remove
+                            </button>
                           </div>
                         </div>
-                      </article>
+
+                        <b>₹{item.line_total}</b>
+                      </div>
                     ))}
                   </div>
-                )}
 
-                {!menuLoading && dishes.length === 0 && !error && (
-                  <p className="empty">No dishes available.</p>
-                )}
-              </section>
-            )}
-            <aside className="cart-panel">
-              <div className="cart-panel-heading"><div><span className="eyebrow">YOUR ORDER</span><h2>Shopping cart</h2></div><span className="cart-count">{cart?.items?.reduce((n, item) => n + item.quantity, 0) || 0}</span></div>
-              {!cart?.items?.length ? <div className="cart-empty"><span>🛍️</span><strong>Your cart is empty</strong><p>Add a dish from any restaurant to get started.</p></div> : <><div className="cart-lines">{cart.items.map(item => <div className="cart-line" key={item.dish_id}><div><strong>{item.dish_name}</strong><small>Qty {item.quantity} × ₹{item.unit_price}</small></div><b>₹{item.line_total}</b></div>)}</div><div className="cart-total"><span>Subtotal</span><strong>₹{cart.subtotal}</strong></div><button className="checkout-button" type="button" onClick={() => void handlePreviewOrder()} disabled={cartBusy}>Review order →</button></>}
-              {cartNotice && <p className="cart-notice" role="status">{cartNotice}</p>}
-              {orderPreview && (
-              <div className="order-preview">
-                <h3>Review Your Order</h3>
+                  <button
+                    type="button"
+                    className="remove-all-button"
+                    disabled={cartBusy || cart.items.length === 0}
+                    onClick={() => void handleClearCart()}
+                  >
+                    Remove All
+                  </button>
 
-                <div className="preview-items">
-                  {orderPreview.items?.map((item: any, index: number) => (
-                    <div className="cart-line" key={item.dish_id || index}>
-                      <div>
-                        <strong>{item.dish_name || item.name}</strong>
-                        <small>
-                          Quantity: {item.quantity}
-                        </small>
-                      </div>
+                  <div className="cart-total">
+                    <span>Subtotal</span>
+                    <strong>₹{cart.subtotal}</strong>
+                  </div>
 
-                      <b>₹{item.line_total ?? item.total ?? item.unit_price}</b>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="cart-total">
-                  <span>Subtotal</span>
-                  <strong>₹{orderPreview.subtotal}</strong>
-                </div>
-
-                <div className="cart-total">
-                  <span>Delivery fee</span>
-                  <strong>
-                    ₹{orderPreview.delivery_fee ?? orderPreview.delivery_charge ?? 0}
-                  </strong>
-                </div>
-
-                <div className="cart-total preview-grand-total">
-                  <span>Total payable</span>
-                  <strong>
-                    ₹{
-                      orderPreview.total ??
-                      orderPreview.grand_total ??
-                      Number(orderPreview.subtotal || 0) +
-                        Number(orderPreview.delivery_fee ?? orderPreview.delivery_charge ?? 0)
+                  <button
+                    type="button"
+                    className="checkout-button"
+                    onClick={() => void handlePreviewOrder()}
+                    disabled={
+                      cartBusy ||
+                      cart.items.length === 0 ||
+                      cart.items.some((item) => item.is_available === false)
                     }
-                  </strong>
-                </div>
+                  >
+                    Review order →
+                  </button>
+                </>
+              )}
 
-                <p className="preview-expiry">
-                  Please confirm your order before the confirmation expires.
+              {cartNotice && (
+                <p className="cart-notice" role="status">
+                  {cartNotice}
                 </p>
+              )}
 
-                <button
-                  type="button"
-                  className="checkout-button"
-                  onClick={() => void handlePlaceOrder()}
-                  disabled={cartBusy}
-                >
-                  {cartBusy ? "Processing..." : "Confirm & Place Order"}
-                </button>
+              {/* ORDER PREVIEW AND PAYMENT */}
+              {orderPreview && (
+                <div className="order-preview">
+                  <h3>Review Your Order</h3>
 
-                <button
-                  type="button"
-                  className="cancel-preview"
-                  onClick={() => setOrderPreview(null)}
-                  disabled={cartBusy}
-                >
-                  Cancel Order
-                </button>
-              </div>
-            )}
+                  <div className="preview-items">
+                    {orderPreview.items?.map((item: any, index: number) => (
+                      <div
+                        className="cart-line"
+                        key={item.dish_id || index}
+                      >
+                        <div>
+                          <strong>
+                            {item.dish_name || item.name}
+                          </strong>
+
+                          <small>Quantity: {item.quantity}</small>
+                        </div>
+
+                        <b>
+                          ₹
+                          {item.line_total ??
+                            item.total ??
+                            item.unit_price}
+                        </b>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="cart-total">
+                    <span>Subtotal</span>
+                    <strong>₹{orderPreview.subtotal}</strong>
+                  </div>
+
+                  <div className="cart-total">
+                    <span>Delivery fee</span>
+
+                    <strong>
+                      ₹
+                      {orderPreview.delivery_fee ??
+                        orderPreview.delivery_charge ??
+                        0}
+                    </strong>
+                  </div>
+
+                  <div className="cart-total preview-grand-total">
+                    <span>Total payable</span>
+
+                    <strong>
+                      ₹
+                      {orderPreview.total ??
+                        orderPreview.grand_total ??
+                        Number(orderPreview.subtotal || 0) +
+                          Number(
+                            orderPreview.delivery_fee ??
+                              orderPreview.delivery_charge ??
+                              0
+                          )}
+                    </strong>
+                  </div>
+
+                  <div className="payment-method-section">
+                    <h4>Choose Payment Method</h4>
+
+                    <label className="payment-option">
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        value="RAZORPAY"
+                        checked={paymentMethod === "RAZORPAY"}
+                        onChange={() => setPaymentMethod("RAZORPAY")}
+                      />
+
+                      <span>
+                        <strong>Online Payment</strong>
+                        <small>Pay securely using Razorpay</small>
+                      </span>
+                    </label>
+
+                    <label className="payment-option">
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        value="COD"
+                        checked={paymentMethod === "COD"}
+                        onChange={() => setPaymentMethod("COD")}
+                      />
+
+                      <span>
+                        <strong>Cash on Delivery</strong>
+                        <small>Pay when your food arrives</small>
+                      </span>
+                    </label>
+                  </div>
+
+                  <p className="preview-expiry">
+                    Please confirm your order before the confirmation expires.
+                  </p>
+
+                  <button
+                    type="button"
+                    className="checkout-button"
+                    onClick={() => void handlePlaceOrder()}
+                    disabled={
+                      cartBusy ||
+                      !cart ||
+                      !cart.items ||
+                      cart.items.length === 0 ||
+                      cart.items.some((item) => item.is_available === false)
+                    }
+                  >
+                    {cartBusy ? "Processing..." : "Confirm & Place Order"}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="cancel-preview"
+                    onClick={() => setOrderPreview(null)}
+                    disabled={cartBusy}
+                  >
+                    Cancel Order
+                  </button>
+                </div>
+              )}
             </aside>
-          </>
+          </div>
         )}
       </main>
     </div>

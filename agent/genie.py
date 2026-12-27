@@ -30,7 +30,7 @@ if not GEMINI_API_KEY:
     )
 
 MODEL_NAME = "gemini-3.5-flash-lite"
-FALLBACK_MODEL = "gemini-2.5-flash-lite"
+FALLBACK_MODEL = "gemini-3.8-flash"
 
 MCP_URL = "http://127.0.0.1:8001/mcp"
 
@@ -90,6 +90,51 @@ MENU SEARCH:
 - Respect preparation-time filters when the menu provides prep_minutes.
 - Do not confuse preparation time with delivery time.
 - Do not recommend dishes that violate customer dietary restrictions.
+
+
+
+ALLERGY SAFETY:
+- Treat the customer's registered allergens as strict safety restrictions.
+- Never recommend, display as suitable, or add a dish containing any of the customer's listed allergens.
+- Never assume a dish is safe because its allergen list is empty.
+- Never claim a dish is completely allergen-free.
+- An empty, missing, null or "None listed" allergen list means
+  allergen information is unknown, not safe.
+- Never recommend a dish to an allergic customer when its
+  allergen information is missing or empty.
+- Never describe a dish as avoiding an allergen unless the
+  available menu information explicitly supports that statement.
+- Do not use a dish's rating or popularity as evidence of safety.
+- If no dish has sufficient allergen information, explain that
+  a verified safe alternative cannot be identified.
+
+
+ALTERNATIVE SEARCH WORKFLOW:
+- If the requested dish contains a registered allergen or is
+  unavailable in the filtered menu, do not immediately stop.
+- First, explain briefly why the requested dish cannot be recommended.
+- Call search_restaurants() to find other open restaurants in the
+  customer's registered city.
+- Check the menus of relevant restaurants using get_menu(restaurant_id).
+- Remember that get_menu returns dishes filtered by the customer's
+  registered dietary and allergen restrictions.
+- Search multiple relevant restaurants when necessary.
+- Recommend alternatives only from actual dishes returned by get_menu.
+- Never invent dish names, prices, restaurant names or allergen details.
+- Respect the customer's cuisine, budget and other active filters.
+- Do not recommend a dish if its suitability is uncertain.
+- Do not recommend seafood as an alternative for a shellfish allergy.
+  This includes prawns, shrimp, crab, lobster, fish and other seafood.
+- If no suitable alternative is found, explain that no verified
+  alternative is currently available and ask what food category
+  the customer would prefer.
+
+ADDITIONAL ALLERGY PRECAUTIONS:
+- Warn customers that restaurant cross-contact cannot be guaranteed.
+- Explain that menu allergen information may be incomplete.
+- Never override backend dietary or allergen validation.
+- Never add an alternative to the cart without the customer's request.
+
 
 DELIVERY INFORMATION:
 - Never confuse preparation time with delivery ETA.
@@ -561,6 +606,48 @@ def generate_with_fallback(
             ) from fallback_error
 
 
+
+def enforce_shellfish_response_safety(message, reply, chat_history=None):
+    """
+    Block seafood recommendations when shellfish allergy
+    is mentioned in the current request or conversation.
+    """
+
+    conversation_text = message or ""
+
+    if chat_history:
+        conversation_text += " " + serialize_history(chat_history)
+
+    has_shellfish_allergy = bool(
+        re.search(
+            r"\b(shellfish|prawn|prawns|shrimp|crab|lobster)\b"
+            r".{0,60}\b(allergy|allergic|allergen)\b"
+            r"|\b(allergy|allergic|allergen)\b"
+            r".{0,60}\b(shellfish|prawn|prawns|shrimp|crab|lobster)\b",
+            conversation_text,
+            re.IGNORECASE
+        )
+    )
+
+    seafood_suggestion = bool(
+        re.search(
+            r"\b(fish|seafood|coastal|crab|lobster|prawn|prawns|shrimp)\b",
+            reply,
+            re.IGNORECASE
+        )
+    )
+
+    if has_shellfish_allergy and seafood_suggestion:
+        return (
+            "I couldn't find a verified suitable dish matching "
+            "your request. I won't suggest seafood alternatives "
+            "because of your shellfish allergy. Would you like "
+            "to explore another food category? Restaurant "
+            "cross-contact cannot be guaranteed."
+        )
+
+    return reply
+
 # ==========================================
 # REUSABLE CHAT FUNCTION
 # ==========================================
@@ -679,19 +766,27 @@ async def chat_with_genie(
                 # NO MORE TOOL CALLS
                 # ----------------------------------
 
+                
                 if not function_calls:
 
-                    chat_history.append(
-                        model_content
+                    chat_history.append(model_content)
+
+                    final_reply = (
+                        response.text
+                        or "How else can I help?"
+                    )
+
+                    final_reply = enforce_shellfish_response_safety(
+                        message,
+                        final_reply,
+                        chat_history
                     )
 
                     return {
-                        "reply": (
-                            response.text
-                            or "How else can I help?"
-                        ),
+                        "reply": final_reply,
                         "history": chat_history
                     }
+
 
                 chat_history.append(
                     model_content
@@ -803,6 +898,9 @@ async def chat_with_genie(
                             customer_message=message,
                             previous_history=previous_history
                         )
+                        print(f"\n[GENIE TOOL CALLED] {tool_name}")
+                        print(f"[GENIE TOOL ARGUMENTS] {arguments}")
+                        print(f"[GENIE TOOL RESULT] {tool_output}\n")
 
                     except Exception as tool_error:
 
@@ -818,7 +916,19 @@ async def chat_with_genie(
                                 "Please try again."
                             )
                         }
+                    if tool_name == "get_menu" and isinstance(tool_output, dict):
+                        menu_text = str(tool_output.get("message", ""))
 
+                        if re.search(r'"count"\s*:\s*0', menu_text):
+                            tool_output["message"] += (
+                                "\nSAFETY NOTICE: No verified matching dishes found. "
+                                "Do not suggest alternatives from general knowledge. "
+                                "Do not recommend seafood or other dishes unless "
+                                "they appear in a verified menu result and pass "
+                                "the customer's dietary and allergen restrictions. "
+                                "Ask the customer to choose another food category. "
+                                "Mention that cross-contact cannot be guaranteed."
+                            )
                     # ----------------------------------
                     # RETURN RESULT TO GEMINI
                     # ----------------------------------
