@@ -65,11 +65,11 @@ mcp = FastMCP(
     name="Twiggy Genie",
     token_verifier=CustomerTokenVerifier(),
     auth=AuthSettings(
-        issuer_url="http://127.0.0.1:8001",
-        resource_server_url="http://127.0.0.1:8001",
+        issuer_url=os.getenv("RENDER_EXTERNAL_URL", "http://127.0.0.1:8001"),
+        resource_server_url=os.getenv("RENDER_EXTERNAL_URL", "http://127.0.0.1:8001"),
     ),
-    host="127.0.0.1",
-    port=8001,
+    host="0.0.0.0",
+    port=int(os.getenv("PORT", "8001")),
     json_response=True,
     stateless_http=True,
 )
