@@ -1309,67 +1309,6 @@ async function handleAddressMapPositionChange(
       /\b(cart|basket|bag)\b/i.test(text);
   }
 
-  type OrderPreviewItem = {
-    dish_name?: string;
-    name?: string;
-    quantity?: number;
-    line_total?: number;
-    total?: number;
-    unit_price?: number;
-    price?: number;
-  };
-
-  type OrderPreviewData = {
-    items?: OrderPreviewItem[];
-    delivery_fee?: number;
-    delivery_charge?: number;
-    subtotal?: number;
-    total?: number;
-    grand_total?: number;
-  };
-
-  function formatOrderPreview(preview: OrderPreviewData): string {
-    const items = Array.isArray(preview.items)
-      ? preview.items
-      : [];
-
-    const itemLines = items.map((item) => {
-      const name = item.dish_name || item.name || "Food item";
-      const quantity = item.quantity ?? 1;
-
-      const price =
-        item.line_total ??
-        item.total ??
-        item.unit_price ??
-        item.price ??
-        0;
-
-      return `${name} x ${quantity} - ₹${price}`;
-    });
-
-    const deliveryFee = Number(
-      preview.delivery_fee ??
-      preview.delivery_charge ??
-      0
-    );
-
-    const subtotal = Number(preview.subtotal ?? 0);
-
-    const total = Number(
-      preview.total ??
-      preview.grand_total ??
-      subtotal + deliveryFee
-    );
-
-    return [
-      "Please review your order:",
-      ...itemLines,
-      `Subtotal: ₹${subtotal}`,
-      `Delivery fee: ₹${deliveryFee}`,
-      `Total payable: ₹${total}`,
-      "Should I place this order? Say Yes to confirm or No to cancel.",
-    ].join("\n");
-  }
     // BASIC VOICE NAVIGATION
   function handleVoiceNavigation(command: string): boolean {
     const text = command.toLowerCase().trim();
@@ -2759,7 +2698,7 @@ async function handleAddressMapPositionChange(
                                 dish.image_url
                                   ? dish.image_url.startsWith("http")
                                     ? dish.image_url
-                                    : `http://127.0.0.1:8000${dish.image_url}`
+                                    : `${import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"}${dish.image_url}`
                                   : foodPhoto(dish.name)
                               }")`,
                             }}

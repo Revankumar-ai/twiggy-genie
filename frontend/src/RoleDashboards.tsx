@@ -1403,7 +1403,7 @@ export function RestaurantDashboard({
                       src={
                         dish.image_url.startsWith("http")
                           ? dish.image_url
-                          : `http://127.0.0.1:8000${dish.image_url}`
+                          : `${import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"}${dish.image_url}`
                       }
                       alt={dish.name}
                       className="restaurant-menu-dish-image"
