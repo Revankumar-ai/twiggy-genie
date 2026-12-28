@@ -28,6 +28,12 @@ class Settings(BaseSettings):
     smtp_email: str | None = None
     smtp_password: str | None = None
 
+    # Gmail API configuration
+    gmail_client_id: str | None = None
+    gmail_client_secret: str | None = None
+    gmail_refresh_token: str | None = None
+    gmail_sender_email: str | None = None
+
     # OTP security configuration
     otp_secret_key: str
     otp_expire_minutes: int = 5
