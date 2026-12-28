@@ -19,6 +19,10 @@ from app.models.models import (
     PasswordResetOTP,
 )
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 router = APIRouter(
     prefix="/api/auth/password",
@@ -184,8 +188,11 @@ def request_password_reset(
 
     try:
         send_otp_email(email, otp)
+        logger.info("Password reset OTP email sent successfully")
+
     except Exception:
-        # Do not leave an OTP usable if email delivery failed.
+        logger.exception("Password reset OTP email delivery failed")
+
         otp_record.used_at = utc_now()
         db.commit()
 
