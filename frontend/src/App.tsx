@@ -1843,7 +1843,15 @@ async function handleAddressMapPositionChange(
                     : "Create Account →"}
               </button>
             </form>
-
+            {showCustomerRecovery && (
+              <PasswordRecovery
+                accountType="customer"
+                onBack={() => {
+                  setShowCustomerRecovery(false);
+                  setAuthError("");
+                }}
+              />
+            )}
             <p className="auth-switch">
               {authMode === "login"
                 ? "Don't have an account? "
