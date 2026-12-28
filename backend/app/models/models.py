@@ -41,7 +41,7 @@ class User(Base):
     diet: Mapped[str] = mapped_column(String(20), default="nonveg")
     allergens: Mapped[list] = mapped_column(JSON, default=list)
     city: Mapped[str] = mapped_column(String(80), index=True)
-    default_budget: Mapped[int] = mapped_column(Integer, default=500)
+    default_budget: Mapped[int] = mapped_column(Integer, nullable=False, default=500)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -180,6 +180,9 @@ class Order(Base):
     delivery_fee: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0
     )
+    peak_fee: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    surge_fee: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    delivery_distance_km: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
 
     commission_rate: Mapped[float] = mapped_column(
         Float, nullable=False, default=10.0
@@ -240,6 +243,14 @@ class OrderConfirmation(Base):
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+    subtotal: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    delivery_fee: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    peak_fee: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    surge_fee: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    delivery_distance_km: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0.0
+    )
+    total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     used_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -479,6 +490,68 @@ class PaymentWebhookEvent(Base):
     )
 
     processed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+    
+
+class PasswordResetOTP(Base):
+    __tablename__ = "password_reset_otps"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=new_id
+    )
+
+    # customer, restaurant, or delivery
+    account_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, index=True
+    )
+
+    # ID from the corresponding account table
+    account_id: Mapped[str] = mapped_column(
+        String(36), nullable=False, index=True
+    )
+
+    email: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+
+    # Store HMAC hash, never the plain OTP
+    otp_hash: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    last_sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    # Hash of the single-use password reset token
+    reset_token_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+
+    reset_token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    used_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 

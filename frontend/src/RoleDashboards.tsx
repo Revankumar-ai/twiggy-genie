@@ -1,5 +1,6 @@
 
 import React, { useEffect, useState } from "react";
+import PasswordRecovery from "./PasswordRecovery";
 
 import {
   getDemoRestaurants,
@@ -153,7 +154,8 @@ interface AuthProps {
 
 function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [demoMode, setDemoMode] = useState(true);
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
 
   const [name, setName] = useState("");
   const [restaurantId, setRestaurantId] = useState("");
@@ -323,7 +325,7 @@ function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
           </button>
         </div>
 
-        {showDemo && (
+        {showDemo && !showForgotPassword && (
           <>
             <div className="partner-access-switch">
               <button
@@ -465,7 +467,7 @@ function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
           </>
         )}
 
-        {!showDemo && (
+        {!showDemo && !showForgotPassword && (
           <form className="partner-form" onSubmit={submit}>
             {mode === "register" && (
               <>
@@ -539,6 +541,19 @@ function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
               />
             </label>
 
+            {mode === "login" && (
+              <button
+                type="button"
+                className="forgot-password-link"
+                onClick={() => {
+                  setShowForgotPassword(true);
+                  setError("");
+                }}
+              >
+                Forgot Password?
+              </button>
+            )}
+
             {error && <p className="partner-error">{error}</p>}
 
             <button type="submit" className="partner-submit" disabled={loading}>
@@ -550,7 +565,16 @@ function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
             </button>
           </form>
         )}
-
+        
+        {showForgotPassword && (
+          <PasswordRecovery
+            accountType={role}
+            onBack={() => {
+              setShowForgotPassword(false);
+              setError("");
+            }}
+          />
+        )}
         <div className="partner-auth-footer">
           <span>Powered by</span> Twiggy Genie
         </div>

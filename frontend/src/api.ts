@@ -996,3 +996,69 @@ export async function updateRestaurantDishAvailability(
   );
 }
 
+// ==========================================
+// PASSWORD RECOVERY (CUSTOMER / RESTAURANT / DELIVERY)
+// ==========================================
+
+export type PasswordResetRole =
+  | "customer"
+  | "restaurant"
+  | "delivery";
+
+export interface ForgotPasswordResponse {
+  message: string;
+}
+
+export interface VerifyOTPResponse {
+  message: string;
+  reset_token: string;
+}
+
+export interface ResetPasswordResponse {
+  message: string;
+}
+
+export async function requestPasswordOTP(
+  accountType: PasswordResetRole,
+  email: string
+): Promise<ForgotPasswordResponse> {
+  return apiRequest("/api/auth/password/forgot", {
+    method: "POST",
+    body: JSON.stringify({
+      account_type: accountType,
+      email,
+    }),
+  });
+}
+
+export async function verifyPasswordOTP(
+  accountType: PasswordResetRole,
+  email: string,
+  otp: string
+): Promise<VerifyOTPResponse> {
+  return apiRequest("/api/auth/password/verify", {
+    method: "POST",
+    body: JSON.stringify({
+      account_type: accountType,
+      email,
+      otp,
+    }),
+  });
+}
+
+export async function resetPassword(
+  accountType: PasswordResetRole,
+  email: string,
+  resetToken: string,
+  newPassword: string
+): Promise<ResetPasswordResponse> {
+  return apiRequest("/api/auth/password/reset", {
+    method: "POST",
+    body: JSON.stringify({
+      account_type: accountType,
+      email,
+      reset_token: resetToken,
+      new_password: newPassword,
+    }),
+  });
+}

@@ -5,6 +5,7 @@ import math
 import logging
 
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -24,6 +25,7 @@ from app.models.models import (
     OrderItem,
     OrderConfirmation,
     Payment,
+    DeliveryPartner,
 )
 
 from app.services.payment_service import (
@@ -101,6 +103,51 @@ def calculate_delivery_fee(
 
     return round(distance_km, 2), delivery_fee
 
+def calculate_peak_fee():
+    """₹10 during lunch and dinner peak hours in India."""
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+
+    current_time = now.hour * 60 + now.minute
+
+    lunch_peak = 12 * 60 <= current_time < 15 * 60
+    dinner_peak = 19 * 60 <= current_time < 22 * 60
+
+    return 10 if lunch_peak or dinner_peak else 0
+
+
+def calculate_surge_fee(db: Session):
+    """
+    Calculate surge fee based on ready orders
+    and available delivery partners.
+    Maximum surge fee: ₹30.
+    """
+
+    ready_orders = (
+        db.query(Order)
+        .filter(Order.status == "READY_FOR_PICKUP")
+        .count()
+    )
+
+    available_partners = (
+        db.query(DeliveryPartner)
+        .filter(
+            DeliveryPartner.is_active == True,
+            DeliveryPartner.is_available == True,
+        )
+        .count()
+    )
+
+    if available_partners <= 0:
+        return 0
+
+    demand_ratio = ready_orders / available_partners
+
+    if demand_ratio <= 1:
+        return 0
+
+    surge_rupees = min(30, (demand_ratio - 1) * 10)
+
+    return math.ceil(surge_rupees)
 # ==========================================
 # REQUEST MODELS
 # ==========================================
@@ -680,13 +727,16 @@ def preview_order(
         user.address,
     )
 
-    total = subtotal + delivery_fee
+    peak_fee = calculate_peak_fee()
+    surge_fee = calculate_surge_fee(db)
+
+    total = subtotal + delivery_fee + peak_fee + surge_fee
 
     if total > user.default_budget:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Your cart total is ₹{subtotal}, "
+                f"Your total bill is ₹{total}, "
                 f"which exceeds your budget of ₹{user.default_budget}."
             ),
         )
@@ -695,6 +745,12 @@ def preview_order(
         user_id=user.id,
         cart_id=cart.id,
         cart_fingerprint=create_cart_fingerprint(cart),
+        subtotal=subtotal,
+        delivery_fee=delivery_fee,
+        peak_fee=peak_fee,
+        surge_fee=surge_fee,
+        delivery_distance_km=delivery_distance_km,
+        total=total,
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
     )
 
@@ -720,6 +776,8 @@ def preview_order(
         "subtotal": subtotal,
         "delivery_distance_km": delivery_distance_km,
         "delivery_fee": delivery_fee,
+        "peak_fee": peak_fee,
+        "surge_fee": surge_fee,
         "total": total,
         "requires_confirmation": True,
     }
@@ -874,19 +932,12 @@ def place_order(
             detail="Your cart must contain dishes from exactly one restaurant.",
         )
 
-    if subtotal > user.default_budget:
-        raise HTTPException(
-            status_code=400,
-            detail="Your cart total exceeds your budget.",
-        )
-
     if not user.address:
         raise HTTPException(
             status_code=400,
             detail="Please add a delivery address before ordering.",
         )
 
-    total = subtotal
     restaurant_id = next(iter(restaurant_ids))
 
     restaurant = (
@@ -901,12 +952,41 @@ def place_order(
             detail="Restaurant not found.",
         )
 
-    delivery_distance_km, delivery_fee = calculate_delivery_fee(
+    # Use the exact charges saved during order preview
+    delivery_distance_km = confirmation.delivery_distance_km
+    delivery_fee = confirmation.delivery_fee
+    peak_fee = confirmation.peak_fee
+    surge_fee = confirmation.surge_fee
+    total = confirmation.total
+
+    # Validate that the cart has not changed
+    if subtotal != confirmation.subtotal:
+        raise HTTPException(
+            status_code=400,
+            detail="Cart subtotal changed. Please preview your order again.",
+        )
+
+    # Validate the delivery address and distance
+    current_distance_km, current_delivery_fee = calculate_delivery_fee(
         restaurant,
         user.address,
     )
 
-    total = subtotal + delivery_fee
+    if (
+        current_distance_km != confirmation.delivery_distance_km
+        or current_delivery_fee != confirmation.delivery_fee
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Delivery details changed. Please preview your order again.",
+        )
+
+    if total > user.default_budget:
+        raise HTTPException(
+            status_code=400,
+            detail="Your confirmed order total exceeds your budget.",
+        )
+
 
     # Restaurant commission: 10% of food subtotal
     commission_rate = 10.0
@@ -921,6 +1001,9 @@ def place_order(
         status="PLACED",
         subtotal=subtotal,
         delivery_fee=delivery_fee,
+        peak_fee=peak_fee,
+        surge_fee=surge_fee,
+        delivery_distance_km=delivery_distance_km,
         total=total,
         commission_rate=commission_rate,
         commission_amount=commission_amount,
@@ -1014,6 +1097,9 @@ def place_order(
         "delivery_fee": order.delivery_fee,
         "total": order.total,
         "payment": payment_details,
+        "delivery_distance_km": order.delivery_distance_km,
+        "peak_fee": order.peak_fee,
+        "surge_fee": order.surge_fee,
         "items": [
             {
                 "dish_name": item.dish_name,
@@ -1062,6 +1148,9 @@ def track_order(
         "status": order.status,
         "subtotal": order.subtotal,
         "delivery_fee": order.delivery_fee,
+        "delivery_distance_km": order.delivery_distance_km,
+        "peak_fee": order.peak_fee,
+        "surge_fee": order.surge_fee,
         "total": order.total,
         "delivery_address": order.delivery_address,
         "created_at": (

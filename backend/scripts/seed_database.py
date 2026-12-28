@@ -13,36 +13,37 @@ def load_json(filename: str):
         return json.load(f)
 
 
+
 def seed():
     restaurants = load_json("restaurants.json")
     dishes = load_json("dishes.json")
+
     Base.metadata.create_all(bind=engine)
 
     with SessionLocal() as db:
-        # Upsert by the dataset's stable IDs: safe to rerun without duplicates.
-        for row in restaurants:
-            obj = db.get(Restaurant, row["id"])
-            if obj is None:
-                obj = Restaurant(id=row["id"], **{k: v for k, v in row.items() if k != "id"})
-                db.add(obj)
-            else:
-                for key, value in row.items():
-                    if key != "id": setattr(obj, key, value)
-        db.flush()  # Ensure restaurant rows exist before inserting dishes.
+        db.add_all([
+            Restaurant(**row)
+            for row in restaurants
+        ])
 
-        for row in dishes:
-            obj = db.get(Dish, row["id"])
-            if obj is None:
-                obj = Dish(id=row["id"], **{k: v for k, v in row.items() if k != "id"})
-                db.add(obj)
-            else:
-                for key, value in row.items():
-                    if key != "id": setattr(obj, key, value)
+        db.add_all([
+            Dish(**row)
+            for row in dishes
+        ])
+
         db.commit()
 
-        restaurant_count = db.scalar(select(__import__('sqlalchemy').func.count()).select_from(Restaurant))
-        dish_count = db.scalar(select(__import__('sqlalchemy').func.count()).select_from(Dish))
-        print(f"Seed complete: {restaurant_count} restaurants, {dish_count} dishes")
+        restaurant_count = db.scalar(
+            select(__import__('sqlalchemy').func.count()).select_from(Restaurant)
+        )
+        dish_count = db.scalar(
+            select(__import__('sqlalchemy').func.count()).select_from(Dish)
+        )
+
+        print(
+            f"Seed complete: {restaurant_count} restaurants, "
+            f"{dish_count} dishes"
+        )
 
 
 if __name__ == "__main__":

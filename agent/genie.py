@@ -1,4 +1,4 @@
-
+import traceback
 import asyncio
 import json
 import os
@@ -31,8 +31,12 @@ if not GEMINI_API_KEY:
 
 MODEL_NAME = "gemini-3.5-flash-lite"
 FALLBACK_MODEL = "gemini-3.8-flash"
+import os
 
-MCP_URL = "http://127.0.0.1:8001/mcp"
+MCP_URL = os.getenv(
+    "MCP_URL",
+    "http://127.0.0.1:8001/mcp"
+)
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
@@ -326,9 +330,13 @@ def has_pending_order_preview(chat_history, confirmation_id):
         or "order preview" in history_text
     )
 
-    confirmation_question_exists = (
-        "should i place this order" in history_text
-        or "shall i place this order" in history_text
+    confirmation_question_exists = bool(
+        re.search(
+            r"(should i|shall i|do you confirm|"
+            r"would you like|do you want)"
+            r".{0,120}(place|confirm).{0,80}order",
+            history_text
+        )
     )
 
     return preview_exists and confirmation_question_exists
@@ -363,11 +371,13 @@ def has_pending_cancellation(chat_history, order_id):
 # ==========================================
 
 def normalize_message(message):
-    return re.sub(
-        r"\s+",
-        " ",
-        message.lower().strip()
-    )
+    message = message.lower().strip()
+
+    # Remove punctuation such as commas and full stops.
+    message = re.sub(r"[,.!?]", "", message)
+
+    # Normalize multiple spaces.
+    return re.sub(r"\s+", " ", message)
 
 
 def is_order_confirmation(message):
@@ -390,6 +400,7 @@ def is_order_confirmation(message):
         r"^proceed$",
         r"^proceed with (it|the order)$",
         r"^please place (it|the order|my order)$",
+        r"^yes confirm and place my order$",
         r"^i confirm$",
         r"^do it$"
     ]
@@ -1039,10 +1050,13 @@ async def run_genie():
 
         except Exception as error:
 
-            print(
-                "\nGenie error:",
-                str(error)
-            )
+            print("\nGenie error:")
+            traceback.print_exc()
+
+            if isinstance(error, ExceptionGroup):
+                for i, sub_error in enumerate(error.exceptions, 1):
+                    print(f"\nSub-error {i}:")
+                    traceback.print_exception(sub_error)
 
 
 # ==========================================

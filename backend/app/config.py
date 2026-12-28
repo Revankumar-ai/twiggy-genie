@@ -22,6 +22,18 @@ class Settings(BaseSettings):
     razorpay_key_secret: str | None = None
     razorpay_webhook_secret: str | None = None
 
+    # Email OTP configuration
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    smtp_email: str | None = None
+    smtp_password: str | None = None
+
+    # OTP security configuration
+    otp_secret_key: str
+    otp_expire_minutes: int = 5
+    otp_resend_seconds: int = 60
+    otp_max_attempts: int = 5
+
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",

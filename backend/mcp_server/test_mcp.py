@@ -8,6 +8,13 @@ from pathlib import Path
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
+import os
+
+MCP_URL = os.getenv(
+    "MCP_URL",
+    "http://127.0.0.1:8001/mcp"
+)
+
 
 async def main():
 
@@ -22,7 +29,7 @@ async def main():
     }
 
     async with streamablehttp_client(
-        "http://127.0.0.1:8001/mcp",
+        MCP_URL,
         headers=headers,
     ) as (read_stream, write_stream, _):
 

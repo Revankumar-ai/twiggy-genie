@@ -1,13 +1,10 @@
 
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
-
-import math
-from zoneinfo import ZoneInfo
-
 
 from app.database import get_db
 from app.delivery_auth import get_current_delivery_partner
@@ -17,7 +14,6 @@ from app.models.models import (
     DeliveryEarning,
     Order,
     Payment,
-    Restaurant,
 )
 
 router = APIRouter(
@@ -25,70 +21,6 @@ router = APIRouter(
     tags=["Delivery Partner Orders"],
 )
 
-def calculate_distance_km(restaurant, delivery_address):
-    """
-    Calculate the straight-line distance between the restaurant
-    and the customer's saved map location.
-    """
-
-    if not restaurant or not delivery_address:
-        return 0.0
-
-    try:
-        restaurant_lat = float(restaurant.lat)
-        restaurant_lng = float(restaurant.lng)
-
-        customer_lat = float(delivery_address.get("latitude"))
-        customer_lng = float(delivery_address.get("longitude"))
-
-        earth_radius_km = 6371.0
-
-        lat_difference = math.radians(customer_lat - restaurant_lat)
-        lng_difference = math.radians(customer_lng - restaurant_lng)
-
-        a = (
-            math.sin(lat_difference / 2) ** 2
-            + math.cos(math.radians(restaurant_lat))
-            * math.cos(math.radians(customer_lat))
-            * math.sin(lng_difference / 2) ** 2
-        )
-
-        distance = 2 * earth_radius_km * math.asin(math.sqrt(a))
-
-        return round(distance, 2)
-
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def calculate_peak_bonus_paise():
-    """Return ₹10 during peak food-ordering hours in India."""
-
-    now = datetime.now(ZoneInfo("Asia/Kolkata"))
-    current_time = now.hour * 60 + now.minute
-
-    lunch_peak = 12 * 60 <= current_time < 15 * 60
-    dinner_peak = 19 * 60 <= current_time < 22 * 60
-
-    return 1000 if lunch_peak or dinner_peak else 0
-
-def calculate_surge_bonus_paise(ready_orders, available_partners):
-    """
-    Calculate surge bonus based on demand and available delivery partners.
-    Maximum surge bonus: ₹30.
-    """
-
-    if available_partners <= 0:
-        return 3000  # ₹30
-
-    demand_ratio = ready_orders / available_partners
-
-    if demand_ratio <= 1:
-        return 0
-
-    bonus_rupees = min(30, (demand_ratio - 1) * 10)
-
-    return int(bonus_rupees * 100)
 
 def ensure_order_payment_allows_processing(
     order_id: str,
@@ -135,11 +67,13 @@ def ensure_order_payment_allows_processing(
 
 def order_response(order, assignment=None, request_type="ACTIVE", db=None):
     restaurant = order.restaurant
+
     payment = (
         db.query(Payment)
         .filter(Payment.order_id == order.id)
         .first()
     ) if db else None
+
     return {
         "assignment_id": assignment.id if assignment else None,
         "order_id": order.id,
@@ -158,10 +92,16 @@ def order_response(order, assignment=None, request_type="ACTIVE", db=None):
         "restaurant_city": restaurant.city if restaurant else None,
         "restaurant_lat": restaurant.lat if restaurant else None,
         "restaurant_lng": restaurant.lng if restaurant else None,
-        
+
         # Payment details
         "payment_method": payment.method if payment else None,
         "payment_status": payment.status if payment else None,
+
+        # Delivery pricing
+        "delivery_distance_km": order.delivery_distance_km,
+        "delivery_fee": order.delivery_fee,
+        "peak_fee": order.peak_fee,
+        "surge_fee": order.surge_fee,
     }
 
 
@@ -176,10 +116,11 @@ def get_my_delivery_orders(
             detail="Partner account is inactive",
         )
 
-    # Orders already accepted or being delivered by this partner.
     active_assignments = (
         db.query(DeliveryAssignment)
-        .options(joinedload(DeliveryAssignment.order).joinedload(Order.restaurant))
+        .options(
+            joinedload(DeliveryAssignment.order).joinedload(Order.restaurant)
+        )
         .filter(
             DeliveryAssignment.partner_id == partner.id,
             DeliveryAssignment.status.in_(
@@ -196,16 +137,13 @@ def get_my_delivery_orders(
         if a.order
     ]
 
-    # Open requests are visible only when payment rules allow delivery.
     open_orders = []
 
     if partner.is_available:
         rows = (
-            db.query(Order, DeliveryAssignment).options(joinedload(Order.restaurant))
-            .join(
-                Payment,
-                Payment.order_id == Order.id,
-            )
+            db.query(Order, DeliveryAssignment)
+            .options(joinedload(Order.restaurant))
+            .join(Payment, Payment.order_id == Order.id)
             .outerjoin(
                 DeliveryAssignment,
                 DeliveryAssignment.order_id == Order.id,
@@ -237,7 +175,7 @@ def get_my_delivery_orders(
         )
 
         open_orders = [
-            order_response(order, assignment, "OPEN" ,db)
+            order_response(order, assignment, "OPEN", db)
             for order, assignment in rows
         ]
 
@@ -269,7 +207,6 @@ def accept_delivery(
             detail="You are currently unavailable for deliveries",
         )
 
-    # Lock the order to prevent multiple partners accepting it.
     order = (
         db.query(Order)
         .filter(Order.id == order_id)
@@ -427,7 +364,6 @@ def collect_cod_payment(
             detail="Partner account is inactive",
         )
 
-    # Verify that this order belongs to this delivery partner.
     assignment = (
         db.query(DeliveryAssignment)
         .filter(
@@ -450,7 +386,6 @@ def collect_cod_payment(
             detail="Only picked-up orders can collect COD payment",
         )
 
-    # Lock the order.
     order = (
         db.query(Order)
         .filter(Order.id == order_id)
@@ -470,7 +405,6 @@ def collect_cod_payment(
             detail="Order is not out for delivery",
         )
 
-    # Lock the payment record.
     payment = (
         db.query(Payment)
         .filter(Payment.order_id == order_id)
@@ -490,7 +424,6 @@ def collect_cod_payment(
             detail="This order does not use Cash on Delivery",
         )
 
-    # Allow safe retries if payment was already collected.
     if payment.status == "PAID":
         return {
             "message": "COD payment has already been collected",
@@ -505,7 +438,6 @@ def collect_cod_payment(
             detail="COD payment cannot be collected in its current status",
         )
 
-    # Record that cash was collected.
     payment.status = "PAID"
     payment.provider = "COD"
     payment.paid_at = datetime.now(timezone.utc)
@@ -529,6 +461,7 @@ def collect_cod_payment(
         "currency": payment.currency,
     }
 
+
 @router.post("/orders/{order_id}/deliver")
 def deliver_order(
     order_id: str,
@@ -541,6 +474,7 @@ def deliver_order(
             DeliveryAssignment.order_id == order_id,
             DeliveryAssignment.partner_id == partner.id,
         )
+        .with_for_update()
         .first()
     )
 
@@ -559,6 +493,7 @@ def deliver_order(
     order = (
         db.query(Order)
         .filter(Order.id == order_id)
+        .with_for_update()
         .first()
     )
 
@@ -574,10 +509,10 @@ def deliver_order(
             detail="Order is not out for delivery",
         )
 
-    # COD remains PENDING until cash is collected.
     payment = (
         db.query(Payment)
         .filter(Payment.order_id == order_id)
+        .with_for_update()
         .first()
     )
 
@@ -591,7 +526,10 @@ def deliver_order(
         if payment.status != "PAID":
             raise HTTPException(
                 status_code=409,
-                detail="Collect and record the COD payment before completing delivery.",
+                detail=(
+                    "Collect and record the COD payment "
+                    "before completing delivery."
+                ),
             )
 
     elif payment.method == "RAZORPAY":
@@ -606,48 +544,19 @@ def deliver_order(
             status_code=409,
             detail="Unsupported payment method.",
         )
-    
-    # Get restaurant location
-    restaurant = (
-        db.query(Restaurant)
-        .filter(Restaurant.id == order.restaurant_id)
-        .first()
-    )
 
-    # Calculate delivery distance
-    distance_km = calculate_distance_km(
-        restaurant,
-        order.delivery_address
-    )
+    # Use the distance saved during order confirmation.
+    distance_km = float(order.delivery_distance_km or 0.0)
 
-    # Earnings calculation (all amounts are in paise)
+    # Earnings calculation (all amounts are in paise).
     base_pay_paise = 2000  # ₹20
     distance_pay_paise = int(distance_km * 800)  # ₹8 per km
-    peak_bonus_paise = calculate_peak_bonus_paise()
 
-    # Count orders waiting for delivery
-    ready_orders = (
-        db.query(Order)
-        .filter(Order.status == "READY_FOR_PICKUP")
-        .count()
-    )
+    # Use the exact peak and surge fees charged to the customer.
+    # Order fees are in rupees; partner earnings are in paise.
+    peak_bonus_paise = int(order.peak_fee * 100)
+    surge_bonus_paise = int(order.surge_fee * 100)
 
-    # Count available delivery partners
-    available_partners = (
-        db.query(DeliveryPartner)
-        .filter(
-            DeliveryPartner.is_active == True,
-            DeliveryPartner.is_available == True,
-        )
-        .count()
-    )
-
-    surge_bonus_paise = calculate_surge_bonus_paise(
-        ready_orders,
-        available_partners
-    )
-
-    # Incentives and tips will be added in later steps
     incentive_paise = 0
     tip_paise = 0
 
@@ -660,7 +569,7 @@ def deliver_order(
         + tip_paise
     )
 
-    # Prevent duplicate earnings for the same assignment
+    # Prevent duplicate earnings for the same assignment.
     existing_earning = (
         db.query(DeliveryEarning)
         .filter(DeliveryEarning.assignment_id == assignment.id)
@@ -683,21 +592,36 @@ def deliver_order(
             payout_status="PENDING",
         )
         db.add(earning)
-    
-    
+
     assignment.status = "DELIVERED"
     assignment.delivered_at = datetime.now(timezone.utc)
     order.status = "DELIVERED"
 
     partner.is_available = True
 
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to complete delivery and save partner earnings.",
+        )
 
     return {
         "message": "Order delivered successfully",
         "order_id": order.id,
         "order_status": order.status,
         "assignment_status": assignment.status,
+        "delivery_earnings": {
+            "base_pay": base_pay_paise / 100,
+            "distance_pay": distance_pay_paise / 100,
+            "peak_bonus": peak_bonus_paise / 100,
+            "surge_bonus": surge_bonus_paise / 100,
+            "incentive": incentive_paise / 100,
+            "tip": tip_paise / 100,
+            "total": total_earnings_paise / 100,
+        },
     }
 
 
@@ -740,7 +664,6 @@ def get_delivery_earnings(
     partner: DeliveryPartner = Depends(get_current_delivery_partner),
     db: Session = Depends(get_db),
 ):
-    # Get all earnings for this delivery partner
     earnings = (
         db.query(DeliveryEarning)
         .filter(DeliveryEarning.partner_id == partner.id)
@@ -748,7 +671,6 @@ def get_delivery_earnings(
         .all()
     )
 
-    # Calculate Indian local date boundaries
     now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
 
     today_start = now_ist.replace(
@@ -757,11 +679,9 @@ def get_delivery_earnings(
 
     week_start = today_start - timedelta(days=today_start.weekday())
 
-    # Convert boundaries to UTC for database comparison
     today_start_utc = today_start.astimezone(timezone.utc)
     week_start_utc = week_start.astimezone(timezone.utc)
 
-    # Filter today's and this week's earnings
     today_earnings = [
         item for item in earnings
         if item.created_at >= today_start_utc
@@ -772,7 +692,6 @@ def get_delivery_earnings(
         if item.created_at >= week_start_utc
     ]
 
-    # Calculate totals in paise
     total_paise = sum(
         item.total_earnings_paise for item in earnings
     )

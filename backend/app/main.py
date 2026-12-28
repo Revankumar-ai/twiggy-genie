@@ -4,6 +4,7 @@ import logging
 import sys
 from pathlib import Path
 
+from app.password_reset import router as password_reset_router
 from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -110,6 +111,7 @@ app.include_router(restaurant_auth_router)
 app.include_router(restaurant_manage_router)
 app.include_router(delivery_auth_router)
 app.include_router(delivery_router)
+app.include_router(password_reset_router)
 
 
 # ==========================================

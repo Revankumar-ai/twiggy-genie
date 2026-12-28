@@ -34,6 +34,8 @@ import {
   type AddressRequest,
 } from "./api";
 
+import PasswordRecovery from "./PasswordRecovery";
+
 import {
   MapContainer,
   TileLayer,
@@ -164,6 +166,7 @@ function App() {
   // AUTHENTICATION
   const [authenticated, setAuthenticated] = useState(isLoggedIn());
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [showCustomerRecovery, setShowCustomerRecovery] = useState(false);
   const [authName, setAuthName] = useState("");
   const [authEmail, setAuthEmail] = useState("");
   const [authPhone, setAuthPhone] = useState("");
@@ -1683,6 +1686,18 @@ async function handleAddressMapPositionChange(
                   </button>
                 </div>
               </div>
+              {authMode === "login" && (
+                <button
+                  type="button"
+                  className="forgot-password-link"
+                  onClick={() => {
+                    setShowCustomerRecovery(true);
+                    setAuthError("");
+                  }}
+                >
+                  Forgot Password?
+                </button>
+              )}
 
               {authMode === "register" && (
                 <>
