@@ -3,6 +3,8 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.auth.middleware.auth_context import get_access_token
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from app.order_confirmation import validate_order_confirmation
 from app.routers.cart import (
@@ -87,7 +89,13 @@ def health_check() -> dict:
         "status": "healthy",
         "service": "Twiggy Genie MCP Server",
     }
-
+    
+@mcp.custom_route("/health", methods=["GET"])
+async def public_health_check(request):
+    return JSONResponse({
+        "status": "ok",
+        "service": "Twiggy Genie MCP"
+    })
 
 
 # ==========================================
