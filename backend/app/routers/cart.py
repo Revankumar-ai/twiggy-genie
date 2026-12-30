@@ -26,16 +26,21 @@ from app.models.models import (
     OrderConfirmation,
     Payment,
     DeliveryPartner,
+    Offer,
+    OfferRedemption,
+    RestaurantOfferParticipation,
 )
 
 from app.services.payment_service import (
     create_razorpay_order,
+    create_razorpay_refund,
     rupees_to_paise,
     PaymentGatewayError,
 )
 
 
 router = APIRouter(prefix="/api/cart", tags=["Cart"])
+
 
 def calculate_delivery_fee(
     restaurant: Restaurant,
@@ -51,7 +56,6 @@ def calculate_delivery_fee(
     try:
         customer_lat = float(delivery_address["latitude"])
         customer_lng = float(delivery_address["longitude"])
-
         restaurant_lat = float(restaurant.lat)
         restaurant_lng = float(restaurant.lng)
 
@@ -99,9 +103,21 @@ def calculate_delivery_fee(
         math.sqrt(min(1.0, a))
     )
 
-    delivery_fee = math.ceil(20 + (distance_km * 5))
+    # Maximum delivery distance: 30 km
+    if distance_km > 30:
+        raise HTTPException(
+            status_code=400,
+            detail="This restaurant is outside our 30 km delivery range."
+        )
 
-    return round(distance_km, 2), delivery_fee
+    # Use the same rounded distance for customer and partner calculations
+    distance_km = round(distance_km, 2)
+
+    # Customer delivery charge: ₹20 base + ₹8 per km
+    delivery_fee = math.ceil(20 + (distance_km * 8))
+
+    return distance_km, delivery_fee
+
 
 def calculate_peak_fee():
     """₹10 during lunch and dinner peak hours in India."""
@@ -148,6 +164,181 @@ def calculate_surge_fee(db: Session):
     surge_rupees = min(30, (demand_ratio - 1) * 10)
 
     return math.ceil(surge_rupees)
+
+
+def find_automatic_delivery_offer(
+    db: Session,
+    user: User,
+    subtotal: int,
+    delivery_fee: int,
+    restaurant_id: str,
+    now: datetime,
+):
+    """
+    Find the best eligible automatic delivery offer.
+    Returns None when no offer is eligible.
+    """
+
+    if delivery_fee <= 0:
+        return None
+
+    has_previous_order = (
+        db.query(Order.id)
+        .filter(Order.user_id == user.id)
+        .first()
+        is not None
+    )
+
+    offers = (
+        db.query(Offer)
+        .filter(
+            Offer.is_active.is_(True),
+            Offer.trigger_type == "AUTOMATIC",
+            Offer.target == "DELIVERY",
+            Offer.offer_type == "DISCOUNT",
+            Offer.start_at <= now,
+            Offer.end_at >= now,
+        )
+        .order_by(Offer.created_at.desc())
+        .all()
+    )
+
+    eligible_offers = []
+
+    for offer in offers:
+
+        # Minimum order value is checked against food subtotal.
+        if subtotal < offer.min_order_value:
+            continue
+
+        if (
+            offer.usage_limit is not None
+            and offer.usage_count >= offer.usage_limit
+        ):
+            continue
+
+        eligibility = (offer.eligibility_type or "ALL_CUSTOMERS").upper()
+
+        if eligibility == "NEW_CUSTOMERS" and has_previous_order:
+            continue
+
+        if eligibility == "EXISTING_CUSTOMERS" and not has_previous_order:
+            continue
+
+        # Check per-customer redemption limit.
+        if offer.per_user_limit is not None:
+            user_redemptions = (
+                db.query(OfferRedemption.id)
+                .filter(
+                    OfferRedemption.offer_id == offer.id,
+                    OfferRedemption.user_id == user.id,
+                    OfferRedemption.status.in_(["RESERVED", "REDEEMED"]),
+                )
+                .count()
+            )
+
+            if user_redemptions >= offer.per_user_limit:
+                continue
+
+        # Check restaurant-specific offer.
+        if offer.restaurant_id and offer.restaurant_id != restaurant_id:
+            continue
+
+        if offer.restaurant_id:
+            restaurant = (
+                db.query(Restaurant)
+                .filter(Restaurant.id == offer.restaurant_id)
+                .first()
+            )
+
+            if not restaurant:
+                continue
+
+            if restaurant.city.strip().lower() != user.city.strip().lower():
+                continue
+
+        if (
+            offer.restaurant_participation_required
+            and (offer.restaurant_funding_percent or 0) > 0
+        ):
+            participation = (
+                db.query(RestaurantOfferParticipation)
+                .filter(
+                    RestaurantOfferParticipation.offer_id == offer.id,
+                    RestaurantOfferParticipation.restaurant_id == restaurant_id,
+                    RestaurantOfferParticipation.status == "ACCEPTED",
+                )
+                .first()
+            )
+
+            if not participation:
+                continue
+
+        if offer.discount_type == "FIXED":
+            calculated_discount = int(round(offer.discount_value))
+
+        elif offer.discount_type == "PERCENTAGE":
+            calculated_discount = int(
+                round(delivery_fee * offer.discount_value / 100)
+            )
+
+        else:
+            continue
+
+        if offer.max_discount is not None:
+            calculated_discount = min(
+                calculated_discount,
+                int(round(offer.max_discount)),
+            )
+
+        # A delivery offer cannot discount more than the delivery fee.
+        discount = min(calculated_discount, delivery_fee)
+
+        if discount <= 0:
+            continue
+
+        platform_percent = float(offer.platform_funding_percent or 0)
+        restaurant_percent = float(offer.restaurant_funding_percent or 0)
+
+        if (
+            platform_percent < 0
+            or restaurant_percent < 0
+            or abs(platform_percent + restaurant_percent - 100) > 0.01
+        ):
+            continue
+
+        platform_contribution = int(
+            round(discount * platform_percent / 100)
+        )
+        restaurant_contribution = discount - platform_contribution
+
+        # Check available platform budget.
+        if offer.platform_budget is not None:
+            available_budget = (
+                offer.platform_budget
+                - offer.platform_spent
+                - offer.platform_reserved
+            )
+
+            if platform_contribution > available_budget:
+                continue
+
+        eligible_offers.append({
+            "offer": offer,
+            "discount": discount,
+            "platform_contribution": platform_contribution,
+            "restaurant_contribution": restaurant_contribution,
+        })
+
+    if not eligible_offers:
+        return None
+
+    # Apply the offer giving the highest customer discount.
+    return max(
+        eligible_offers,
+        key=lambda item: item["discount"],
+    )
+
 # ==========================================
 # REQUEST MODELS
 # ==========================================
@@ -721,6 +912,11 @@ def preview_order(
             status_code=404,
             detail="Restaurant not found.",
         )
+    if not user.address:
+        raise HTTPException(
+            status_code=400,
+            detail="Please add a delivery address before ordering.",
+        )
 
     delivery_distance_km, delivery_fee = calculate_delivery_fee(
         restaurant,
@@ -730,7 +926,43 @@ def preview_order(
     peak_fee = calculate_peak_fee()
     surge_fee = calculate_surge_fee(db)
 
-    total = subtotal + delivery_fee + peak_fee + surge_fee
+    now = datetime.now(timezone.utc)
+
+    selected_offer = find_automatic_delivery_offer(
+        db=db,
+        user=user,
+        subtotal=subtotal,
+        delivery_fee=delivery_fee,
+        restaurant_id=restaurant_id,
+        now=now,
+    )
+
+    offer_id = None
+    offer_code = None
+    offer_target = None
+    offer_discount = 0
+    platform_discount = 0
+    restaurant_discount = 0
+    offer_title = None
+
+    if selected_offer:
+        offer = selected_offer["offer"]
+
+        offer_id = offer.id
+        offer_code = offer.code
+        offer_target = offer.target
+        offer_discount = selected_offer["discount"]
+        platform_discount = selected_offer["platform_contribution"]
+        restaurant_discount = selected_offer["restaurant_contribution"]
+        offer_title = offer.title
+
+    total = (
+        subtotal
+        + delivery_fee
+        + peak_fee
+        + surge_fee
+        - offer_discount
+    )
 
     if total > user.default_budget:
         raise HTTPException(
@@ -750,6 +982,12 @@ def preview_order(
         peak_fee=peak_fee,
         surge_fee=surge_fee,
         delivery_distance_km=delivery_distance_km,
+        offer_id=offer_id,
+        offer_code=offer_code,
+        offer_target=offer_target,
+        offer_discount=offer_discount,
+        platform_discount=platform_discount,
+        restaurant_discount=restaurant_discount,
         total=total,
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
     )
@@ -778,6 +1016,13 @@ def preview_order(
         "delivery_fee": delivery_fee,
         "peak_fee": peak_fee,
         "surge_fee": surge_fee,
+        "offer_id": offer_id,
+        "offer_title": offer_title,
+        "offer_code": offer_code,
+        "offer_target": offer_target,
+        "offer_discount": offer_discount,
+        "platform_discount": platform_discount,
+        "restaurant_discount": restaurant_discount,
         "total": total,
         "requires_confirmation": True,
     }
@@ -958,6 +1203,12 @@ def place_order(
     peak_fee = confirmation.peak_fee
     surge_fee = confirmation.surge_fee
     total = confirmation.total
+    offer_id = confirmation.offer_id
+    offer_code = confirmation.offer_code
+    offer_target = confirmation.offer_target
+    offer_discount = int(confirmation.offer_discount or 0)
+    platform_discount = int(confirmation.platform_discount or 0)
+    restaurant_discount = int(confirmation.restaurant_discount or 0)
 
     # Validate that the cart has not changed
     if subtotal != confirmation.subtotal:
@@ -1010,11 +1261,86 @@ def place_order(
         restaurant_earning=restaurant_earning,
         delivery_address=user.address,
         items=order_items,
+        offer_id=offer_id,
+        offer_code=offer_code,
+        offer_target=offer_target,
+        offer_discount=offer_discount,
+        platform_discount=platform_discount,
+        restaurant_discount=restaurant_discount,
     )
 
     try:
         db.add(order)
         db.flush()
+        
+        # ==========================================
+        # RESERVE AUTOMATIC OFFER
+        # ==========================================
+
+        if offer_id:
+
+            offer = (
+                db.query(Offer)
+                .filter(Offer.id == offer_id)
+                .with_for_update()
+                .first()
+            )
+
+            if not offer or not offer.is_active:
+                raise HTTPException(
+                    status_code=400,
+                    detail="This offer is no longer available."
+                )
+
+            if offer.start_at > now or offer.end_at < now:
+                raise HTTPException(
+                    status_code=400,
+                    detail="This offer has expired."
+                )
+
+            # Check global usage limit again
+            if (
+                offer.usage_limit is not None
+                and offer.usage_count >= offer.usage_limit
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="This offer has reached its usage limit."
+                )
+
+            # Check platform budget
+            if offer.platform_budget is not None:
+
+                available_budget = (
+                    offer.platform_budget
+                    - (offer.platform_spent or 0)
+                    - (offer.platform_reserved or 0)
+                )
+
+                if platform_discount > available_budget:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Offer budget is no longer available."
+                    )
+
+                offer.platform_reserved = (
+                    (offer.platform_reserved or 0) + platform_discount
+                )
+
+            # Reserve offer usage
+            offer.usage_count = (offer.usage_count or 0) + 1
+
+            redemption = OfferRedemption(
+                offer_id=offer.id,
+                user_id=user.id,
+                order_id=order.id,
+                status="RESERVED",
+                discount_amount=offer_discount,
+                platform_contribution=platform_discount,
+                restaurant_contribution=restaurant_discount,
+            )
+
+            db.add(redemption)
 
         amount_paise = rupees_to_paise(total)
 
@@ -1073,7 +1399,11 @@ def place_order(
         db.commit()
         db.refresh(order)
         db.refresh(payment)
-
+    
+    except HTTPException:
+        db.rollback()
+        raise
+    
     except PaymentGatewayError as exc:
         db.rollback()
         raise HTTPException(
@@ -1162,6 +1492,12 @@ def track_order(
             "status": payment.status,
             "amount": payment.amount_paise,
             "currency": payment.currency,
+            "refund_status": payment.refund_status,
+            "razorpay_refund_id": payment.razorpay_refund_id,
+            "refunded_at": (
+                payment.refunded_at.isoformat()
+                if payment.refunded_at else None
+            ),
         } if payment else None,
         "items": [
             {
@@ -1184,7 +1520,6 @@ def cancel_order(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-
     order = (
         db.query(Order)
         .filter(
@@ -1220,21 +1555,157 @@ def cancel_order(
         .first()
     )
 
-    if payment and payment.status == "PAID":
-        raise HTTPException(
-            status_code=400,
-            detail="This order has been paid. Refund handling is required.",
-        )
-
-    order.status = "CANCELLED"
+    refund_details = None
 
     try:
+        # ==========================================
+        # HANDLE PAID RAZORPAY PAYMENT
+        # ==========================================
+
+        if payment and payment.status == "PAID":
+
+            if (
+                payment.method != "RAZORPAY"
+                or not payment.razorpay_payment_id
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Unable to refund this payment automatically.",
+                )
+
+            if payment.refund_status == "PROCESSED":
+                raise HTTPException(
+                    status_code=400,
+                    detail="This payment has already been refunded.",
+                )
+
+            if payment.refund_status == "FAILED":
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "The previous refund failed. "
+                        "Please contact support before cancelling."
+                    ),
+                )
+
+            # Do not create another refund if one is already pending.
+            if payment.refund_status == "PENDING":
+
+                if not payment.razorpay_refund_id:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Refund is pending verification. Please contact support.",
+                    )
+
+                refund_details = {
+                    "refund_id": payment.razorpay_refund_id,
+                    "refund_status": "PENDING",
+                }
+
+            else:
+                # Stable idempotency key for this order.
+                refund_idempotency_key = hashlib.sha256(
+                    f"order-refund:{order.id}".encode("utf-8")
+                ).hexdigest()[:32]
+
+                refund = create_razorpay_refund(
+                    payment_id=payment.razorpay_payment_id,
+                    amount_paise=payment.amount_paise,
+                    idempotency_key=refund_idempotency_key,
+                    receipt=order.id[:40],
+                )
+
+                razorpay_refund_status = refund["status"].upper()
+
+                payment.razorpay_refund_id = refund["id"]
+                payment.refund_status = razorpay_refund_status
+
+                if razorpay_refund_status == "PROCESSED":
+                    payment.status = "REFUNDED"
+                    payment.refunded_at = datetime.now(timezone.utc)
+
+                refund_details = {
+                    "refund_id": refund["id"],
+                    "refund_status": razorpay_refund_status,
+                }
+
+        elif payment and payment.status == "AUTHORIZED":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Payment is authorized but not captured yet. "
+                    "Please wait for payment confirmation before cancelling."
+                ),
+            )
+
+        # ==========================================
+        # RELEASE RESERVED OFFER
+        # ==========================================
+
+        if order.offer_id:
+
+            redemption = (
+                db.query(OfferRedemption)
+                .filter(
+                    OfferRedemption.offer_id == order.offer_id,
+                    OfferRedemption.order_id == order.id,
+                )
+                .with_for_update()
+                .first()
+            )
+
+            if redemption and redemption.status == "RESERVED":
+
+                offer = (
+                    db.query(Offer)
+                    .filter(Offer.id == order.offer_id)
+                    .with_for_update()
+                    .first()
+                )
+
+                if offer:
+
+                    if offer.platform_budget is not None:
+                        offer.platform_reserved = max(
+                            0,
+                            (offer.platform_reserved or 0)
+                            - (redemption.platform_contribution or 0),
+                        )
+
+                    offer.usage_count = max(
+                        0,
+                        (offer.usage_count or 0) - 1,
+                    )
+
+                redemption.status = "RELEASED"
+                redemption.released_at = datetime.now(timezone.utc)
+
+        # ==========================================
+        # CANCEL ORDER
+        # ==========================================
+
+        order.status = "CANCELLED"
+
         db.commit()
         db.refresh(order)
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except PaymentGatewayError as exc:
+        db.rollback()
+        logging.exception("Razorpay refund failed")
+
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+        )
 
     except Exception:
         db.rollback()
         logging.exception("Order cancellation failed")
+
         raise HTTPException(
             status_code=500,
             detail="Unable to cancel order.",
@@ -1244,4 +1715,5 @@ def cancel_order(
         "message": "Order cancelled successfully.",
         "order_id": order.id,
         "status": order.status,
+        "refund": refund_details,
     }

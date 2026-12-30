@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.models.models import Restaurant, RestaurantAccount
+from app.models.models import Restaurant, RestaurantAccount, RestaurantAccountRecoveryRequest
 
 
 router = APIRouter(
@@ -32,6 +32,15 @@ class RestaurantLoginRequest(BaseModel):
     email: str
     password: str
 
+class RestaurantEmailUpdateRequest(BaseModel):
+    new_email: str = Field(min_length=5, max_length=255)
+    password: str = Field(min_length=8, max_length=72)
+
+class RestaurantAccountRecoveryRequestSchema(BaseModel):
+    restaurant_id: str
+    new_email: str = Field(min_length=5, max_length=255)
+    new_password: str = Field(min_length=8, max_length=72)
+    reason: str = Field(min_length=10, max_length=500)
 
 def create_access_token(account_id: str):
     expiry = datetime.now(timezone.utc) + timedelta(
@@ -194,7 +203,139 @@ def restaurant_me(
         "is_active": account.is_active
     }
 
+@router.patch("/email")
+def update_restaurant_email(
+    request: RestaurantEmailUpdateRequest,
+    account: RestaurantAccount = Depends(get_current_restaurant_account),
+    db: Session = Depends(get_db)
+):
+    new_email = request.new_email.strip().lower()
 
+    if "@" not in new_email or "." not in new_email.split("@")[-1]:
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a valid email address"
+        )
+
+    if not bcrypt.checkpw(
+        request.password.encode("utf-8"),
+        account.password_hash.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect password"
+        )
+
+    existing_account = db.query(RestaurantAccount).filter(
+        RestaurantAccount.email == new_email,
+        RestaurantAccount.id != account.id
+    ).first()
+
+    if existing_account:
+        raise HTTPException(
+            status_code=409,
+            detail="This email is already registered"
+        )
+
+    account.email = new_email
+
+    db.commit()
+    db.refresh(account)
+
+    return {
+        "message": "Restaurant email updated successfully",
+        "account_id": str(account.id),
+        "restaurant_id": str(account.restaurant_id),
+        "new_email": account.email
+    }
+    
+@router.post("/recovery/request")
+def request_restaurant_account_recovery(
+    request: RestaurantAccountRecoveryRequestSchema,
+    db: Session = Depends(get_db)
+):
+    restaurant_id = request.restaurant_id.strip()
+    new_email = request.new_email.strip().lower()
+
+    # Check email format
+    if "@" not in new_email or "." not in new_email.split("@")[-1]:
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a valid email address"
+        )
+
+    # Check restaurant exists
+    restaurant = db.query(Restaurant).filter(
+        Restaurant.id == restaurant_id
+    ).first()
+
+    if not restaurant:
+        raise HTTPException(
+            status_code=404,
+            detail="Restaurant not found"
+        )
+
+    # Check existing restaurant account
+    account = db.query(RestaurantAccount).filter(
+        RestaurantAccount.restaurant_id == restaurant_id
+    ).first()
+
+    if not account:
+        raise HTTPException(
+            status_code=404,
+            detail="Restaurant account not found"
+        )
+
+    # Check whether new email is already registered
+    existing_email = db.query(RestaurantAccount).filter(
+        RestaurantAccount.email == new_email
+    ).first()
+
+    if existing_email:
+        raise HTTPException(
+            status_code=409,
+            detail="This email is already registered"
+        )
+
+    # Prevent duplicate pending requests
+    pending_request = db.query(
+        RestaurantAccountRecoveryRequest
+    ).filter(
+        RestaurantAccountRecoveryRequest.restaurant_id == restaurant_id,
+        RestaurantAccountRecoveryRequest.status == "PENDING"
+    ).first()
+
+    if pending_request:
+        raise HTTPException(
+            status_code=409,
+            detail="A recovery request is already pending admin approval"
+        )
+
+    # Hash the new password
+    password_hash = bcrypt.hashpw(
+        request.new_password.encode("utf-8"),
+        bcrypt.gensalt()
+    ).decode("utf-8")
+
+    recovery = RestaurantAccountRecoveryRequest(
+        restaurant_id=restaurant_id,
+        new_email=new_email,
+        new_password_hash=password_hash,
+        reason=request.reason.strip(),
+        status="PENDING"
+    )
+
+    db.add(recovery)
+    db.commit()
+    db.refresh(recovery)
+
+    return {
+        "message": "Recovery request submitted. Waiting for admin approval.",
+        "request_id": recovery.id,
+        "restaurant_id": restaurant_id,
+        "status": recovery.status
+    }
+    
 @router.get("/demo/restaurants")
 def get_demo_restaurants(
     db: Session = Depends(get_db)

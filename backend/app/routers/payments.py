@@ -13,6 +13,8 @@ from app.models.models import (
     Order,
     Payment,
     PaymentWebhookEvent,
+    Offer,
+    OfferRedemption,
 )
 
 from app.services.payment_service import (
@@ -35,6 +37,63 @@ class VerifyPaymentRequest(BaseModel):
     razorpay_payment_id: str = Field(min_length=1, max_length=100)
     razorpay_signature: str = Field(min_length=1, max_length=256)
 
+def redeem_order_offer(db: Session, order: Order):
+    """
+    Convert a reserved offer into a redeemed offer
+    after successful payment capture.
+    """
+
+    if not order.offer_id:
+        return
+
+    redemption = (
+        db.query(OfferRedemption)
+        .filter(
+            OfferRedemption.offer_id == order.offer_id,
+            OfferRedemption.order_id == order.id,
+        )
+        .with_for_update()
+        .first()
+    )
+
+    # No reservation exists for this order.
+    if not redemption:
+        return
+
+    # Prevent duplicate redemption.
+    if redemption.status != "RESERVED":
+        return
+
+    offer = (
+        db.query(Offer)
+        .filter(Offer.id == order.offer_id)
+        .with_for_update()
+        .first()
+    )
+
+    if not offer:
+        raise HTTPException(
+            status_code=500,
+            detail="Offer record not found.",
+        )
+
+    # Release the reserved platform budget.
+    if offer.platform_budget is not None:
+        offer.platform_reserved = max(
+            0,
+            (offer.platform_reserved or 0)
+            - (redemption.platform_contribution or 0),
+        )
+
+    # Record the actual platform spending.
+    offer.platform_spent = (
+        (offer.platform_spent or 0)
+        + (redemption.platform_contribution or 0)
+    )
+
+    # Mark the offer as redeemed.
+    redemption.status = "REDEEMED"
+    redemption.redeemed_at = datetime.now(timezone.utc)
 
 @router.post("/verify")
 def verify_payment(
@@ -85,7 +144,13 @@ def verify_payment(
             "payment_status": payment.status,
             "order_status": order.status,
         }
-
+        
+    if payment.refund_status in {"PENDING", "PROCESSED"}:
+        raise HTTPException(
+            status_code=409,
+            detail="This payment is already being refunded or has been refunded.",
+        )
+        
     if payment.status == "PAID":
         raise HTTPException(
             status_code=409,
@@ -169,6 +234,7 @@ def verify_payment(
     if gateway_status == "captured":
         payment.status = "PAID"
         payment.paid_at = datetime.now(timezone.utc)
+        redeem_order_offer(db, order)
     else:
         payment.status = "AUTHORIZED"
 
@@ -343,7 +409,11 @@ async def razorpay_webhook(
                     detail="This Razorpay payment ID is already used.",
                 )
 
-            if payment.status != "PAID":
+            if payment.refund_status in {"PENDING", "PROCESSED"}:
+                # Do not overwrite an existing refund state.
+                pass
+
+            elif payment.status != "PAID":
                 payment.razorpay_payment_id = razorpay_payment_id
                 payment.status = "PAID"
                 payment.signature_verified = True
@@ -355,6 +425,108 @@ async def razorpay_webhook(
                     status_code=409,
                     detail="A different payment is already recorded for this order.",
                 )
+
+            # Get the associated order.
+            order = (
+                db.query(Order)
+                .filter(Order.id == payment.order_id)
+                .with_for_update()
+                .first()
+            )
+
+            if order:
+                # Safe to call again: the helper ignores redeemed offers.
+                redeem_order_offer(db, order)
+
+            elif payment.razorpay_payment_id != razorpay_payment_id:
+                db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail="A different payment is already recorded for this order.",
+                )
+            
+    # ==========================================
+    # HANDLE RAZORPAY REFUND WEBHOOKS
+    # ==========================================
+
+    elif event_type in {
+        "refund.created",
+        "refund.processed",
+        "refund.failed",
+    }:
+        refund_entity = (
+            event_data
+            .get("payload", {})
+            .get("refund", {})
+            .get("entity", {})
+        )
+
+        if not isinstance(refund_entity, dict):
+            db.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail="Refund information is missing from the webhook.",
+            )
+
+        razorpay_refund_id = refund_entity.get("id")
+        razorpay_payment_id = refund_entity.get("payment_id")
+        refund_amount = refund_entity.get("amount")
+
+        if not razorpay_refund_id or not razorpay_payment_id:
+            db.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail="Refund ID or payment ID is missing.",
+            )
+
+        payment = (
+            db.query(Payment)
+            .filter(
+                Payment.razorpay_payment_id == razorpay_payment_id,
+                Payment.method == "RAZORPAY",
+            )
+            .with_for_update()
+            .first()
+        )
+
+        # Ignore refunds that do not belong to Twiggy Genie.
+        if payment:
+            if refund_amount != payment.amount_paise:
+                db.rollback()
+                raise HTTPException(
+                    status_code=400,
+                    detail="Refund amount does not match the payment.",
+                )
+
+            # Prevent a different refund from replacing an existing one.
+            if (
+                payment.razorpay_refund_id
+                and payment.razorpay_refund_id != razorpay_refund_id
+            ):
+                db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail="A different refund is already recorded.",
+                )
+
+            payment.razorpay_refund_id = razorpay_refund_id
+
+            if event_type == "refund.created":
+                if payment.refund_status != "PROCESSED":
+                    payment.refund_status = "PENDING"
+
+            elif event_type == "refund.processed":
+                payment.refund_status = "PROCESSED"
+                payment.status = "REFUNDED"
+
+                if not payment.refunded_at:
+                    payment.refunded_at = datetime.now(timezone.utc)
+
+            elif event_type == "refund.failed":
+                # Never downgrade a successfully processed refund.
+                if payment.refund_status != "PROCESSED":
+                    payment.refund_status = "FAILED"
+                    payment.refunded_at = None
 
     try:
         db.commit()

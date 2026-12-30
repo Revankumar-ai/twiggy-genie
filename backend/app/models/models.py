@@ -74,6 +74,10 @@ class Restaurant(Base):
         back_populates="restaurant", uselist=False
     )
     orders: Mapped[list["Order"]] = relationship(back_populates="restaurant")
+    offer_participations: Mapped[list["RestaurantOfferParticipation"]] = relationship(
+        back_populates="restaurant",
+        cascade="all, delete-orphan",
+    )
 
 
 
@@ -212,6 +216,41 @@ class Order(Base):
     delivery_assignment: Mapped["DeliveryAssignment | None"] = relationship(
         back_populates="order", uselist=False
     )
+    
+    
+    offer_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("offers.id"),
+        nullable=True
+    )
+
+    offer_code: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True
+    )
+
+    offer_target: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True
+    )
+
+    offer_discount: Mapped[float] = mapped_column(
+        Float,
+        default=0,
+        nullable=False
+    )
+    platform_discount: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    restaurant_discount: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+    offer: Mapped["Offer | None"] = relationship()
 
 
 class OrderItem(Base):
@@ -257,6 +296,40 @@ class OrderConfirmation(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    
+    
+    offer_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("offers.id"),
+        nullable=True
+    )
+
+    offer_code: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True
+    )
+
+    offer_target: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True
+    )
+
+    offer_discount: Mapped[float] = mapped_column(
+        Float,
+        default=0,
+        nullable=False
+    )
+    platform_discount: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    restaurant_discount: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
 
 
 class RestaurantAccount(Base):
@@ -280,6 +353,51 @@ class RestaurantAccount(Base):
     )
 
     restaurant: Mapped["Restaurant"] = relationship(back_populates="account")
+
+class RestaurantAccountRecoveryRequest(Base):
+    __tablename__ = "restaurant_account_recovery_requests"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=new_id
+    )
+
+    restaurant_id: Mapped[str] = mapped_column(
+        ForeignKey("restaurants.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    new_email: Mapped[str] = mapped_column(
+        String(255), nullable=False, index=True
+    )
+
+    # Store the hashed password, never the plain password.
+    new_password_hash: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+
+    reason: Mapped[str] = mapped_column(
+        Text, nullable=False
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="PENDING", index=True
+    )
+
+    reviewed_by: Mapped[str | None] = mapped_column(
+        ForeignKey("admin_accounts.id"),
+        nullable=True,
+    )
+
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
 
 
 class DeliveryPartner(Base):
@@ -451,6 +569,26 @@ class Payment(Base):
         Text, nullable=True
     )
 
+    # Razorpay refund information
+    razorpay_refund_id: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        unique=True,
+    )
+
+    # NONE, PENDING, PROCESSED, FAILED
+    refund_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="NONE",
+        server_default="NONE",
+    )
+
+    refunded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
     paid_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -467,7 +605,6 @@ class Payment(Base):
         onupdate=func.now(),
         nullable=False
     )
-
 
 class PaymentWebhookEvent(Base):
     __tablename__ = "payment_webhook_events"
@@ -559,4 +696,377 @@ class PasswordResetOTP(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False
+    )
+
+
+class AdminAccount(Base):
+    __tablename__ = "admin_accounts"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=new_id
+    )
+
+    email: Mapped[str] = mapped_column(
+        String(255),
+        unique=True,
+        nullable=False,
+        index=True
+    )
+
+    password_hash: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False
+    )
+
+    full_name: Mapped[str] = mapped_column(
+        String(160),
+        nullable=False
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+
+
+class Offer(Base):
+    __tablename__ = "offers"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=new_id
+    )
+
+    title: Mapped[str] = mapped_column(
+        String(160),
+        nullable=False
+    )
+
+    description: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    # COUPON, FESTIVAL or ORDER_VALUE
+    offer_category: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False
+    )
+
+    # FOOD or DELIVERY
+    target: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False
+    )
+
+    # COUPON or AUTOMATIC
+    trigger_type: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False
+    )
+
+    # Required for coupon offers; optional for automatic offers
+    code: Mapped[str | None] = mapped_column(
+        String(50),
+        unique=True,
+        nullable=True
+    )
+
+    # FIXED or PERCENTAGE
+    discount_type: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False
+    )
+
+    discount_value: Mapped[float] = mapped_column(
+        Float,
+        nullable=False
+    )
+
+    max_discount: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True
+    )
+
+    min_order_value: Mapped[float] = mapped_column(
+        Float,
+        default=0,
+        nullable=False
+    )
+
+    start_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False
+    )
+
+    end_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False
+    )
+
+    usage_limit: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True
+    )
+
+    usage_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+        # Customer eligibility
+    eligibility_type: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="ALL_CUSTOMERS",
+    )
+
+    per_user_limit: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
+    # Restaurant-specific promotion
+    restaurant_id: Mapped[str | None] = mapped_column(
+        ForeignKey("restaurants.id"),
+        nullable=True,
+        index=True,
+    )
+
+    # DISCOUNT or BOGO
+    offer_type: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="DISCOUNT",
+    )
+
+    buy_quantity: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
+    free_quantity: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
+    # Funding split (percentages must total 100)
+    platform_funding_percent: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+        default=100.0,
+    )
+
+    restaurant_funding_percent: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+        default=0.0,
+    )
+
+    restaurant_participation_required: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    allow_platform_only: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+    )
+
+    # Platform budget amounts are stored in rupees
+    platform_budget: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
+    platform_spent: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    platform_reserved: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    redemptions: Mapped[list["OfferRedemption"]] = relationship(
+        back_populates="offer"
+    )
+    participations: Mapped[list["RestaurantOfferParticipation"]] = relationship(
+        back_populates="offer",
+        cascade="all, delete-orphan",
+    )
+    
+class OfferRedemption(Base):
+    __tablename__ = "offer_redemptions"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=new_id,
+    )
+
+    offer_id: Mapped[str] = mapped_column(
+        ForeignKey("offers.id"),
+        nullable=False,
+        index=True,
+    )
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True,
+    )
+
+    order_id: Mapped[str] = mapped_column(
+        ForeignKey("orders.id"),
+        nullable=False,
+        index=True,
+    )
+
+    # RESERVED, REDEEMED or RELEASED
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="RESERVED",
+        index=True,
+    )
+
+    discount_amount: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    platform_contribution: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    restaurant_contribution: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    redeemed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    released_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    offer: Mapped["Offer"] = relationship(
+        back_populates="redemptions"
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "offer_id",
+            "order_id",
+            name="uq_offer_redemption_order",
+        ),
+    )
+
+class RestaurantOfferParticipation(Base):
+    __tablename__ = "restaurant_offer_participations"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=new_id,
+    )
+
+    offer_id: Mapped[str] = mapped_column(
+        ForeignKey("offers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    restaurant_id: Mapped[str] = mapped_column(
+        ForeignKey("restaurants.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    # ACCEPTED or DECLINED
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="DECLINED",
+    )
+
+    accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    declined_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    offer: Mapped["Offer"] = relationship(
+        back_populates="participations"
+    )
+
+    restaurant: Mapped["Restaurant"] = relationship(
+        back_populates="offer_participations"
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "offer_id",
+            "restaurant_id",
+            name="uq_restaurant_offer_participation",
+        ),
     )

@@ -6,6 +6,7 @@ import {
   getDemoRestaurants,
   loginRestaurantDemo,
   loginRestaurant,
+  requestRestaurantAccountRecovery,
   registerRestaurant,
   loginDeliveryPartner,
   registerDeliveryPartner,
@@ -32,9 +33,11 @@ import {
   deleteRestaurantDish,
   uploadRestaurantDishImage,
   updateRestaurantDishAvailability,
+  getRestaurantOffers,
+  updateRestaurantOfferParticipation,
 } from "./api";
 
-type Role = "customer" | "restaurant" | "delivery";
+type Role = "customer" | "restaurant" | "delivery" | "admin";
 
 interface Props {
   onSelectRole: (role: Role) => void;
@@ -69,6 +72,14 @@ export function RoleSelection({ onSelectRole }: Props) {
       description: "Accept delivery requests, manage your trips and deliver orders.",
       action: "Start Delivering",
       number: "03",
+    },
+    {
+      id: "admin" as Role,
+      icon: "🛡️",
+      title: "Admin",
+      description: "Monitor orders, manage partners and track platform performance.",
+      action: "Open Admin Portal",
+      number: "04",
     },
   ];
 
@@ -155,6 +166,12 @@ interface AuthProps {
 function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [showRestaurantRecovery, setShowRestaurantRecovery] = useState(false);
+  const [recoveryRestaurantId, setRecoveryRestaurantId] = useState("");
+  const [recoveryEmail, setRecoveryEmail] = useState("");
+  const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [recoveryReason, setRecoveryReason] = useState("");
+  const [recoveryMessage, setRecoveryMessage] = useState("");
   const [demoMode, setDemoMode] = useState(false);
 
   const [name, setName] = useState("");
@@ -273,6 +290,38 @@ function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
     }
   }
 
+  async function submitRestaurantRecovery(e: React.FormEvent) {
+    e.preventDefault();
+    setLoading(true);
+    setError("");
+    setRecoveryMessage("");
+
+    try {
+      const result = await requestRestaurantAccountRecovery({
+        restaurant_id: recoveryRestaurantId.trim(),
+        new_email: recoveryEmail.trim().toLowerCase(),
+        new_password: recoveryPassword,
+        reason: recoveryReason.trim(),
+      });
+
+      setRecoveryMessage(
+        result.message ||
+        "Recovery request submitted. Waiting for admin approval."
+      );
+
+      setRecoveryRestaurantId("");
+      setRecoveryEmail("");
+      setRecoveryPassword("");
+      setRecoveryReason("");
+    } catch (err: any) {
+      setError(
+        err?.message || "Unable to submit recovery request."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
   const isRestaurant = role === "restaurant";
   const showDemo = isRestaurant && mode === "login" && demoMode;
 
@@ -307,10 +356,13 @@ function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
             className={mode === "login" ? "active" : ""}
             onClick={() => {
               setMode("login");
+              setShowForgotPassword(false);
+              setShowRestaurantRecovery(false);
               setError("");
+              setRecoveryMessage("");
             }}
           >
-            Sign in
+            Sign In
           </button>
 
           <button
@@ -318,10 +370,13 @@ function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
             className={mode === "register" ? "active" : ""}
             onClick={() => {
               setMode("register");
+              setShowForgotPassword(false);
+              setShowRestaurantRecovery(false);
               setError("");
+              setRecoveryMessage("");
             }}
           >
-            Create account
+            Create Account
           </button>
         </div>
 
@@ -467,7 +522,7 @@ function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
           </>
         )}
 
-        {!showDemo && !showForgotPassword && (
+        {!showDemo && !showForgotPassword && !showRestaurantRecovery && (
           <form className="partner-form" onSubmit={submit}>
             {mode === "register" && (
               <>
@@ -542,16 +597,32 @@ function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
             </label>
 
             {mode === "login" && (
-              <button
-                type="button"
-                className="forgot-password-link"
-                onClick={() => {
-                  setShowForgotPassword(true);
-                  setError("");
-                }}
-              >
-                Forgot Password?
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="forgot-password-link"
+                  onClick={() => {
+                    setShowForgotPassword(true);
+                    setError("");
+                  }}
+                >
+                  Forgot Password?
+                </button>
+
+                {isRestaurant && (
+                  <button
+                    type="button"
+                    className="forgot-password-link"
+                    onClick={() => {
+                      setShowRestaurantRecovery(true);
+                      setError("");
+                      setRecoveryMessage("");
+                    }}
+                  >
+                    Can't access your old email? Recover restaurant account
+                  </button>
+                )}
+              </>
             )}
 
             {error && <p className="partner-error">{error}</p>}
@@ -566,6 +637,91 @@ function RoleAuth({ role, onBack, onSuccess }: AuthProps) {
           </form>
         )}
         
+        {showRestaurantRecovery && isRestaurant && (
+          <form
+            className="partner-form"
+            onSubmit={submitRestaurantRecovery}
+          >
+            <h2>Restaurant Account Recovery</h2>
+
+            <p>
+              Enter your restaurant details and new login credentials.
+              Your request will be reviewed by an admin.
+            </p>
+
+            <label>
+              Restaurant ID
+              <input
+                value={recoveryRestaurantId}
+                onChange={(e) => setRecoveryRestaurantId(e.target.value)}
+                placeholder="Enter your restaurant ID"
+                required
+              />
+            </label>
+
+            <label>
+              New email address
+              <input
+                type="email"
+                value={recoveryEmail}
+                onChange={(e) => setRecoveryEmail(e.target.value)}
+                placeholder="Enter your new email"
+                required
+              />
+            </label>
+
+            <label>
+              New password
+              <input
+                type="password"
+                value={recoveryPassword}
+                onChange={(e) => setRecoveryPassword(e.target.value)}
+                placeholder="Enter a new password"
+                minLength={8}
+                required
+              />
+            </label>
+
+            <label>
+              Reason for recovery
+              <textarea
+                value={recoveryReason}
+                onChange={(e) => setRecoveryReason(e.target.value)}
+                placeholder="Explain why you cannot access your old email"
+                minLength={10}
+                maxLength={500}
+                required
+              />
+            </label>
+
+            {error && <p className="partner-error">{error}</p>}
+
+            {recoveryMessage && (
+              <p role="status">{recoveryMessage}</p>
+            )}
+
+            <button
+              type="submit"
+              className="partner-submit"
+              disabled={loading}
+            >
+              {loading ? "Submitting..." : "Submit recovery request"}
+            </button>
+
+            <button
+              type="button"
+              className="forgot-password-link"
+              onClick={() => {
+                setShowRestaurantRecovery(false);
+                setError("");
+                setRecoveryMessage("");
+              }}
+            >
+              Back to restaurant login
+            </button>
+          </form>
+        )}
+
         {showForgotPassword && (
           <PasswordRecovery
             accountType={role}
@@ -596,6 +752,9 @@ export function RestaurantDashboard({
   const [orders, setOrders] = useState<any[]>([]);
   const [profile, setProfile] = useState<any>(null);
   const [menu, setMenu] = useState<any[]>([]);
+  const [offers, setOffers] = useState<any[]>([]);
+  const [offersLoading, setOffersLoading] = useState(false);
+  const [offerBusy, setOfferBusy] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState("");
   const [loading, setLoading] = useState(true);
@@ -616,7 +775,7 @@ export function RestaurantDashboard({
   });
 
   const [section, setSection] = useState<
-    "overview" | "orders" | "menu" | "profile" | "earnings"
+    "overview" | "orders" | "menu" | "profile" | "earnings" | "offers"
   >("overview");
 
   const [selectedDishImage, setSelectedDishImage] = useState<File | null>(null);
@@ -651,6 +810,41 @@ export function RestaurantDashboard({
     }
   }
 
+  async function refreshOffers() {
+    setOffersLoading(true);
+
+    try {
+      const result = await getRestaurantOffers();
+      setOffers(Array.isArray(result.offers) ? result.offers : []);
+    } catch (err: any) {
+      setMessage(err?.message || "Unable to load offers.");
+    } finally {
+      setOffersLoading(false);
+    }
+  }
+
+  async function handleOfferParticipation(
+    offerId: string,
+    status: "ACCEPTED" | "DECLINED"
+  ) {
+    setOfferBusy(offerId);
+    setMessage("");
+
+    try {
+      await updateRestaurantOfferParticipation(offerId, status);
+      await refreshOffers();
+
+      setMessage(
+        status === "ACCEPTED"
+          ? "You have accepted this offer."
+          : "You have declined this offer."
+      );
+    } catch (err: any) {
+      setMessage(err?.message || "Unable to update offer participation.");
+    } finally {
+      setOfferBusy("");
+    }
+  }
 
   function resetDishForm() {
     setEditingDishId(null);
@@ -707,6 +901,7 @@ export function RestaurantDashboard({
       }
 
       await refreshMenu();
+      await refreshOffers();
       resetDishForm();
       setMessage(
         editingDishId
@@ -789,7 +984,7 @@ export function RestaurantDashboard({
       setOrders(Array.isArray(orderResult) ? orderResult : []);
 
       await refreshMenu();
-
+      await refreshOffers();
     } catch (err: any) {
       setMessage(err?.message || "Unable to load dashboard.");
     } finally {
@@ -1082,6 +1277,15 @@ export function RestaurantDashboard({
             💰 Earnings
           </button>
           <button
+            className={section === "offers" ? "selected" : ""}
+            onClick={() => {
+              setSection("offers");
+              refreshOffers();
+            }}
+          >
+            🎁 Offers
+          </button>
+          <button
             className={section === "menu" ? "selected" : ""}
             onClick={() => setSection("menu")}
           >
@@ -1120,7 +1324,9 @@ export function RestaurantDashboard({
                       ? "Restaurant Earnings"
                       : section === "menu"
                         ? "Your Menu"
-                        : "Restaurant Profile"}
+                        : section === "offers"
+                          ? "Restaurant Offers"
+                          : "Restaurant Profile"}
               </h1>
             <p>
               {profile?.name || "Your Restaurant"}
@@ -1552,7 +1758,158 @@ export function RestaurantDashboard({
             </section>
           </>
         )}
+        
+        {section === "offers" && (
+          <section className="restaurant-offers-section">
+            <div className="restaurant-section-heading">
+              <div>
+                <h2>Available Offers</h2>
+                <p>
+                  Review promotional offers created by Twiggy Genie Admin.
+                </p>
+              </div>
+              <button
+                className="restaurant-outline-button"
+                onClick={refreshOffers}
+                disabled={offersLoading}
+              >
+                ↻ Refresh
+              </button>
+            </div>
 
+            {offersLoading ? (
+              <div className="restaurant-empty">
+                <p>Loading offers...</p>
+              </div>
+            ) : offers.length === 0 ? (
+              <div className="restaurant-empty">
+                <span>🎁</span>
+                <h3>No offers available</h3>
+                <p>New promotional offers will appear here.</p>
+              </div>
+            ) : (
+              <div className="restaurant-offers-grid">
+                {offers.map((offer: any) => {
+                  const requiresParticipation =
+                    offer.restaurant_participation_required &&
+                    Number(offer.restaurant_funding_percent) > 0;
+
+                  const accepted = offer.participation_status === "ACCEPTED";
+                  const declined = offer.participation_status === "DECLINED";
+                  const busyOffer = offerBusy === offer.offer_id;
+
+                  return (
+                    <article
+                      className="restaurant-offer-card"
+                      key={offer.offer_id}
+                    >
+                      <div className="restaurant-offer-heading">
+                        <div>
+                          <span className="restaurant-muted">
+                            {offer.offer_category}
+                          </span>
+                          <h3>{offer.title}</h3>
+                        </div>
+
+                        <span className="order-status">
+                          {offer.offer_type === "BOGO"
+                            ? "BUY 1 GET OFFER"
+                            : offer.discount_type === "PERCENTAGE"
+                              ? `${offer.discount_value}% OFF`
+                              : `₹${offer.discount_value} OFF`}
+                        </span>
+                      </div>
+
+                      <p>{offer.description || "Special promotion for customers."}</p>
+
+                      {offer.code && (
+                        <p>
+                          Coupon code: <strong>{offer.code}</strong>
+                        </p>
+                      )}
+
+                      <div className="restaurant-offer-details">
+                        <div>
+                          <span>Offer target</span>
+                          <strong>{offer.target}</strong>
+                        </div>
+
+                        <div>
+                          <span>Minimum order</span>
+                          <strong>₹{Number(offer.min_order_value || 0).toFixed(2)}</strong>
+                        </div>
+
+                        <div>
+                          <span>Platform contribution</span>
+                          <strong>{Number(offer.platform_funding_percent || 0)}%</strong>
+                        </div>
+
+                        <div>
+                          <span>Restaurant contribution</span>
+                          <strong>{Number(offer.restaurant_funding_percent || 0)}%</strong>
+                        </div>
+                      </div>
+
+                      <div className="restaurant-offer-status">
+                        {!requiresParticipation ? (
+                          <p className="restaurant-success-text">
+                            ✓ No restaurant participation required.
+                          </p>
+                        ) : accepted ? (
+                          <p className="restaurant-success-text">
+                            ✓ You accepted this offer.
+                          </p>
+                        ) : declined ? (
+                          <p className="restaurant-muted">
+                            You declined this offer.
+                          </p>
+                        ) : (
+                          <p className="restaurant-muted">
+                            Participation required. Please accept or decline.
+                          </p>
+                        )}
+                      </div>
+
+                      {requiresParticipation && (
+                        <div className="restaurant-offer-actions">
+                          <button
+                            className="restaurant-primary-button"
+                            disabled={busyOffer}
+                            onClick={() =>
+                              handleOfferParticipation(
+                                offer.offer_id,
+                                "ACCEPTED"
+                              )
+                            }
+                          >
+                            {busyOffer
+                              ? "Updating..."
+                              : accepted
+                                ? "Accepted"
+                                : "Accept Offer"}
+                          </button>
+
+                          <button
+                            className="restaurant-danger-button"
+                            disabled={busyOffer}
+                            onClick={() =>
+                              handleOfferParticipation(
+                                offer.offer_id,
+                                "DECLINED"
+                              )
+                            }
+                          >
+                            {busyOffer ? "Updating..." : "Decline"}
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
         {section === "profile" && (
           <div className="restaurant-profile-card">
             <h2>Restaurant Information</h2>
@@ -1596,17 +1953,6 @@ export function RestaurantDashboard({
               <span>Description</span>
               <strong>{profile?.description || "Not specified"}</strong>
             </div>
-
-            <button
-              className={
-                profile?.is_open
-                  ? "restaurant-danger-button"
-                  : "restaurant-primary-button"
-              }
-              onClick={toggleRestaurant}
-            >
-              {profile?.is_open ? "Close Restaurant" : "Open Restaurant"}
-            </button>
           </div>
         )}
       </section>

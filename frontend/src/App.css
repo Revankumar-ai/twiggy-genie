@@ -3388,3 +3388,196 @@ body{background:#f6f7f8;color:var(--tg-ink);font-family:'Poppins',sans-serif}
   background: #f3f4f6;
   font-size: 48px;
 }
+
+/* CUSTOMER RECEIPT PRINT STYLING */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .receipt-section,
+  .receipt-section * {
+    visibility: visible;
+  }
+
+  .receipt-section {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    box-shadow: none;
+    border: none;
+  }
+
+  .receipt-section button {
+    display: none;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .receipt-section,
+  .receipt-section * {
+    visibility: visible;
+  }
+
+  .receipt-section {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    margin: 0;
+    padding: 20px;
+    border: none;
+    box-shadow: none;
+    background: white;
+    color: black;
+  }
+
+  .receipt-section button {
+    display: none !important;
+  }
+}
+
+/* CUSTOMER AVAILABLE OFFERS */
+
+.customer-offers-section {
+  margin: 28px 0;
+}
+
+.customer-offers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 18px;
+  margin-top: 18px;
+}
+
+.customer-offer-card {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 14px;
+  padding: 20px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.05);
+}
+
+.customer-offer-card h3 {
+  margin: 12px 0 8px;
+  color: #222;
+}
+
+.customer-offer-card p {
+  color: #666;
+  font-size: 14px;
+  margin: 8px 0;
+}
+
+.offer-tag {
+  display: inline-block;
+  background: #ecfdf5;
+  color: #15803d;
+  padding: 5px 10px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.offer-discount {
+  font-size: 23px;
+  font-weight: 800;
+  color: #16a34a;
+  margin: 14px 0;
+}
+
+.offer-code {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: #f8fafc;
+  border: 1px dashed #16a34a;
+  border-radius: 8px;
+  padding: 10px;
+  margin: 14px 0;
+}
+
+.offer-code span {
+  width: 100%;
+  font-size: 11px;
+  color: #666;
+}
+
+.offer-code strong {
+  color: #15803d;
+  letter-spacing: 1px;
+}
+
+.offer-code button {
+  margin-left: auto;
+  cursor: pointer;
+}
+
+.offer-discount-row {
+  color: #16a34a;
+  font-weight: 700;
+}
+
+.offer-discount-row strong {
+  color: #16a34a;
+}
+
+/* CUSTOMER RAZORPAY REFUND CARD */
+.refund-card {
+  margin: 18px 0;
+  padding: 18px;
+  border-radius: 12px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+}
+
+.refund-card h3 {
+  margin: 0 0 14px;
+}
+
+.refund-card > strong {
+  display: block;
+  margin-bottom: 8px;
+  color: #15803d;
+}
+
+.refund-card p {
+  line-height: 1.6;
+}
+
+.refund-detail-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid #d1d5db;
+  overflow-wrap: anywhere;
+}
+
+.refund-detail-row strong {
+  text-align: right;
+}
+
+.refund-pending {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.refund-pending > strong {
+  color: #b45309;
+}
+
+.refund-failed {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.refund-failed > strong {
+  color: #b91c1c;
+}

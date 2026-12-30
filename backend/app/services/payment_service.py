@@ -209,3 +209,78 @@ def fetch_razorpay_payment(payment_id: str) -> dict[str, Any]:
         )
 
     return result
+
+def create_razorpay_refund(
+    payment_id: str,
+    amount_paise: int,
+    idempotency_key: str,
+    receipt: str,
+) -> dict[str, Any]:
+    """Create a full or partial refund through Razorpay."""
+
+    key_id, key_secret = require_razorpay_config()
+
+    if not payment_id:
+        raise ValueError("Razorpay payment ID is required.")
+
+    if not isinstance(amount_paise, int) or amount_paise <= 0:
+        raise ValueError("Refund amount must be positive.")
+
+    if not idempotency_key or len(idempotency_key) < 10:
+        raise ValueError("A valid refund idempotency key is required.")
+
+    if not receipt:
+        raise ValueError("Refund receipt is required.")
+
+    payload = {
+        "amount": amount_paise,
+        "receipt": receipt,
+        "notes": {
+            "reason": "Customer order cancellation",
+        },
+    }
+
+    try:
+        response = httpx.post(
+            f"https://api.razorpay.com/v1/payments/{payment_id}/refund",
+            json=payload,
+            auth=(key_id, key_secret),
+            headers={
+                "X-Refund-Idempotency": idempotency_key,
+            },
+            timeout=20.0,
+        )
+
+        response.raise_for_status()
+        result = response.json()
+
+    except httpx.HTTPStatusError as exc:
+        raise PaymentGatewayError(
+            f"Razorpay refund request failed (HTTP {exc.response.status_code})."
+        ) from exc
+
+    except httpx.RequestError as exc:
+        raise PaymentGatewayError(
+            "Could not connect to Razorpay to process the refund."
+        ) from exc
+
+    except ValueError as exc:
+        raise PaymentGatewayError(
+            "Razorpay returned an invalid refund response."
+        ) from exc
+
+    if (
+        not isinstance(result, dict)
+        or not result.get("id")
+        or result.get("payment_id") != payment_id
+        or result.get("amount") != amount_paise
+        or result.get("status") not in [
+            "pending",
+            "processed",
+        ]
+    ):
+        raise PaymentGatewayError(
+            "Razorpay returned unexpected refund details."
+        )
+
+    return result

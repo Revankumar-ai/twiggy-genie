@@ -35,7 +35,9 @@ export default function PasswordRecovery({
       ? "Customer"
       : accountType === "restaurant"
       ? "Restaurant"
-      : "Delivery Partner";
+      : accountType === "delivery"
+      ? "Delivery Partner"
+      : "Admin";
 
   async function handleSendOTP(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();

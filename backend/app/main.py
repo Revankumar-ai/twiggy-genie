@@ -4,6 +4,8 @@ import logging
 import sys
 from pathlib import Path
 
+from app.routers.offers import router as offers_router
+from app.routers.admin import router as admin_router
 from app.password_reset import router as password_reset_router
 from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI, Depends, HTTPException
@@ -13,6 +15,7 @@ from pydantic import BaseModel, Field, EmailStr
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from passlib.context import CryptContext
+from app.admin_auth import router as admin_auth_router
 from app.routers.payments import router as payments_router
 
 from app.config import settings
@@ -24,6 +27,7 @@ from app.models.models import (
     DeliveryAssignment,
     DeliveryPartner,
     Payment,
+    RestaurantAccountRecoveryRequest,
 )
 
 from app.auth import get_current_user, bearer_scheme
@@ -106,12 +110,15 @@ def root():
 app.include_router(restaurants_router)
 app.include_router(menu_router)
 app.include_router(cart_router)
+app.include_router(offers_router)
 app.include_router(payments_router)
 app.include_router(restaurant_auth_router)
 app.include_router(restaurant_manage_router)
 app.include_router(delivery_auth_router)
 app.include_router(delivery_router)
 app.include_router(password_reset_router)
+app.include_router(admin_auth_router)
+app.include_router(admin_router)
 
 
 # ==========================================
@@ -496,15 +503,25 @@ def build_customer_order_response(order, db: Session):
         "status": order.status,
         "subtotal": order.subtotal,
         "delivery_fee": order.delivery_fee,
+        "peak_fee": order.peak_fee or 0,
+        "surge_fee": order.surge_fee or 0,
+        "delivery_distance_km": order.delivery_distance_km or 0,
         "total": order.total,
-
-        # PAYMENT DETAILS
+        # PAYMENT AND REFUND DETAILS
         "payment": {
             "method": payment.method,
             "status": payment.status,
             "provider": payment.provider,
             "amount_paise": payment.amount_paise,
             "razorpay_payment_id": payment.razorpay_payment_id,
+
+            # Razorpay refund information
+            "refund_status": payment.refund_status or "NONE",
+            "razorpay_refund_id": payment.razorpay_refund_id,
+            "refunded_at": (
+                payment.refunded_at.isoformat()
+                if payment.refunded_at else None
+            ),
         } if payment else None,
 
         "delivery_address": order.delivery_address,

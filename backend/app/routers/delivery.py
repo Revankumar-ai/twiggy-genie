@@ -14,6 +14,8 @@ from app.models.models import (
     DeliveryEarning,
     Order,
     Payment,
+    Offer,
+    OfferRedemption,
 )
 
 router = APIRouter(
@@ -21,6 +23,56 @@ router = APIRouter(
     tags=["Delivery Partner Orders"],
 )
 
+def redeem_delivery_offer(db: Session, order: Order):
+    """
+    Redeem a reserved offer after successful order delivery.
+    """
+
+    if not order.offer_id:
+        return
+
+    redemption = (
+        db.query(OfferRedemption)
+        .filter(
+            OfferRedemption.offer_id == order.offer_id,
+            OfferRedemption.order_id == order.id,
+        )
+        .with_for_update()
+        .first()
+    )
+
+    if not redemption or redemption.status != "RESERVED":
+        return
+
+    offer = (
+        db.query(Offer)
+        .filter(Offer.id == order.offer_id)
+        .with_for_update()
+        .first()
+    )
+
+    if not offer:
+        raise HTTPException(
+            status_code=500,
+            detail="Offer record not found.",
+        )
+
+    # Release reserved platform budget.
+    if offer.platform_budget is not None:
+        offer.platform_reserved = max(
+            0,
+            (offer.platform_reserved or 0)
+            - (redemption.platform_contribution or 0),
+        )
+
+    # Record platform spending.
+    offer.platform_spent = (
+        (offer.platform_spent or 0)
+        + (redemption.platform_contribution or 0)
+    )
+
+    redemption.status = "REDEEMED"
+    redemption.redeemed_at = datetime.now(timezone.utc)
 
 def ensure_order_payment_allows_processing(
     order_id: str,
@@ -593,8 +645,19 @@ def deliver_order(
         )
         db.add(earning)
 
+    # ==========================================
+    # REDEEM RESERVED OFFER
+    # ==========================================
+
+    redeem_delivery_offer(db, order)
+
+    # ==========================================
+    # COMPLETE DELIVERY
+    # ==========================================
+
     assignment.status = "DELIVERED"
     assignment.delivered_at = datetime.now(timezone.utc)
+
     order.status = "DELIVERED"
 
     partner.is_available = True

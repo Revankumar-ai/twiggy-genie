@@ -1,4 +1,5 @@
 from uuid import uuid4
+from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -16,7 +17,9 @@ from app.models.models import (
     OrderItem,
     Payment,
     DeliveryPartner,
-    DeliveryAssignment
+    DeliveryAssignment,
+    Offer,
+    RestaurantOfferParticipation
 )
 from app.restaurant_auth import get_current_restaurant_account
 
@@ -48,6 +51,9 @@ class DishUpdateRequest(BaseModel):
 class DishAvailabilityRequest(BaseModel):
     is_available: bool
 
+class OfferParticipationRequest(BaseModel):
+    status: str = Field(pattern="^(ACCEPTED|DECLINED)$")
+    
 router = APIRouter(
     prefix="/api/restaurant/manage",
     tags=["Restaurant Management"]
@@ -702,4 +708,175 @@ async def upload_dish_image(
         "message": "Dish image uploaded successfully.",
         "dish_id": dish.id,
         "image_url": dish.image_url
+    }
+    
+
+# ==========================================
+# RESTAURANT OFFER PARTICIPATION
+# ==========================================
+
+# View offers available to this restaurant
+@router.get("/offers")
+def get_restaurant_offers(
+    account=Depends(get_current_restaurant_account),
+    db: Session = Depends(get_db)
+):
+    now = datetime.now(timezone.utc)
+
+    offers = (
+        db.query(Offer)
+        .filter(
+            Offer.is_active.is_(True),
+            Offer.end_at >= now,
+            (
+                (Offer.restaurant_id == None) |
+                (Offer.restaurant_id == account.restaurant_id)
+            )
+        )
+        .order_by(Offer.created_at.desc())
+        .all()
+    )
+
+    result = []
+
+    for offer in offers:
+        participation = (
+            db.query(RestaurantOfferParticipation)
+            .filter(
+                RestaurantOfferParticipation.offer_id == offer.id,
+                RestaurantOfferParticipation.restaurant_id == account.restaurant_id
+            )
+            .first()
+        )
+
+        result.append({
+            "offer_id": offer.id,
+            "title": offer.title,
+            "description": offer.description,
+            "offer_category": offer.offer_category,
+            "target": offer.target,
+            "trigger_type": offer.trigger_type,
+            "code": offer.code,
+            "discount_type": offer.discount_type,
+            "discount_value": offer.discount_value,
+            "max_discount": offer.max_discount,
+            "min_order_value": offer.min_order_value,
+            "start_at": offer.start_at.isoformat() if offer.start_at else None,
+            "end_at": offer.end_at.isoformat() if offer.end_at else None,
+            "offer_type": offer.offer_type,
+            "platform_funding_percent": offer.platform_funding_percent,
+            "restaurant_funding_percent": offer.restaurant_funding_percent,
+            "restaurant_participation_required": offer.restaurant_participation_required,
+            "participation_status": (
+                participation.status if participation else "NOT_RESPONDED"
+            ),
+        })
+
+    return {
+        "restaurant_id": account.restaurant_id,
+        "total_offers": len(result),
+        "offers": result
+    }
+
+
+# Accept or decline an offer
+@router.post("/offers/{offer_id}/participation")
+def update_restaurant_offer_participation(
+    offer_id: str,
+    request: OfferParticipationRequest,
+    account=Depends(get_current_restaurant_account),
+    db: Session = Depends(get_db)
+):
+    # Lock offer to prevent concurrent participation updates.
+    offer = (
+        db.query(Offer)
+        .filter(Offer.id == offer_id)
+        .with_for_update()
+        .first()
+    )
+
+    if not offer:
+        raise HTTPException(
+            status_code=404,
+            detail="Offer not found"
+        )
+
+    if not offer.is_active:
+        raise HTTPException(
+            status_code=400,
+            detail="This offer is not active"
+        )
+
+    now = datetime.now(timezone.utc)
+
+    if offer.end_at and offer.end_at < now:
+        raise HTTPException(
+            status_code=400,
+            detail="This offer has expired"
+        )
+
+    # Restaurant-specific offers cannot be accessed by other restaurants.
+    if (
+        offer.restaurant_id is not None
+        and offer.restaurant_id != account.restaurant_id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="This offer is not available to your restaurant"
+        )
+
+    # Only shared-funded offers require participation.
+    if (
+        not offer.restaurant_participation_required
+        or offer.restaurant_funding_percent <= 0
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="This offer does not require restaurant participation"
+        )
+
+    participation = (
+        db.query(RestaurantOfferParticipation)
+        .filter(
+            RestaurantOfferParticipation.offer_id == offer.id,
+            RestaurantOfferParticipation.restaurant_id == account.restaurant_id
+        )
+        .with_for_update()
+        .first()
+    )
+
+    if not participation:
+        participation = RestaurantOfferParticipation(
+            offer_id=offer.id,
+            restaurant_id=account.restaurant_id,
+            status=request.status
+        )
+        db.add(participation)
+
+    else:
+        participation.status = request.status
+
+    if request.status == "ACCEPTED":
+        participation.accepted_at = now
+        participation.declined_at = None
+    else:
+        participation.declined_at = now
+        participation.accepted_at = None
+
+    try:
+        db.commit()
+        db.refresh(participation)
+    except Exception:
+        db.rollback()
+        raise
+
+    return {
+        "message": (
+            "Offer accepted successfully"
+            if request.status == "ACCEPTED"
+            else "Offer declined successfully"
+        ),
+        "offer_id": offer.id,
+        "restaurant_id": account.restaurant_id,
+        "participation_status": participation.status
     }

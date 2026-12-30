@@ -1,4 +1,4 @@
-
+import AdminDashboard from "./AdminDashboard";
 import { useState, useRef, useEffect } from "react";
 import "./App.css";
 
@@ -10,6 +10,7 @@ import {
 
 import {
   searchRestaurants,
+  getAvailableCustomerOffers,
   getRestaurantMenu,
   chatWithGenie,
   loginCustomer,
@@ -27,12 +28,17 @@ import {
   clearCart,
   previewCartOrder,
   placeCartOrder,
+  verifyRazorpayPayment,
+  isAdminLoggedIn,
   type CartResponse,
   type Restaurant,
   type Dish,
   type CustomerProfile,
   type AddressRequest,
+  type CustomerOffer,
 } from "./api";
+
+import AdminAuth from "./AdminAuth";
 
 import PasswordRecovery from "./PasswordRecovery";
 
@@ -160,10 +166,11 @@ function foodPhoto(name: string): string {
 
 function App() {
   const [selectedRole, setSelectedRole] = useState<
-    "customer" | "restaurant" | "delivery" | null
+    "customer" | "restaurant" | "delivery" | "admin" | null
   >(null);
 
   // AUTHENTICATION
+  const [adminAuthenticated, setAdminAuthenticated] = useState(isAdminLoggedIn());
   const [authenticated, setAuthenticated] = useState(isLoggedIn());
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [showCustomerRecovery, setShowCustomerRecovery] = useState(false);
@@ -187,6 +194,7 @@ function App() {
   const [customerOrders, setCustomerOrders] = useState<any[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState("");
+  const [selectedReceipt, setSelectedReceipt] = useState<any>(null);
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -261,7 +269,11 @@ async function handleAddressMapPositionChange(
   const [locationError, setLocationError] = useState("");
   const [locationInfo, setLocationInfo] = useState<LocationInfo | null>(null);
   const [locationVerified, setLocationVerified] = useState(false);
-
+  
+  // CUSTOMER AVAILABLE OFFERS
+  const [customerOffers, setCustomerOffers] = useState<CustomerOffer[]>([]);
+  const [offersLoading, setOffersLoading] = useState(false);
+  const [offersError, setOffersError] = useState("");
   // RESTAURANT SEARCH
   const [city, setCity] = useState("Hyderabad");
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
@@ -563,6 +575,34 @@ async function handleAddressMapPositionChange(
   }, []);
 
   useEffect(() => { if (authenticated) void refreshCart(); }, [authenticated]);
+  
+  // LOAD CUSTOMER AVAILABLE OFFERS
+  useEffect(() => {
+    if (!authenticated) {
+      setCustomerOffers([]);
+      return;
+    }
+
+    async function loadCustomerOffers() {
+      setOffersLoading(true);
+      setOffersError("");
+
+      try {
+        const response = await getAvailableCustomerOffers();
+        setCustomerOffers(response.offers || []);
+      } catch (error) {
+        setOffersError(
+          error instanceof Error
+            ? error.message
+            : "Unable to load available offers."
+        );
+      } finally {
+        setOffersLoading(false);
+      }
+    }
+
+    void loadCustomerOffers();
+  }, [authenticated]);
 
   // HYDERABAD SERVICE AREA CHECK
   function isInsideHyderabad(latitude: number, longitude: number) {
@@ -1181,6 +1221,7 @@ async function handleAddressMapPositionChange(
   }
 
   
+  
   async function handlePlaceOrder() {
     if (!orderPreview?.confirmation_id || cartBusy) return;
 
@@ -1218,18 +1259,65 @@ async function handleAddressMapPositionChange(
           description: "Food Order Payment",
           order_id: payment.razorpay_order_id,
 
-          handler: function (response: any) {
-            console.log("Razorpay payment response:", response);
+          handler: async function (response: any) {
+            try {
+              setCartNotice("Verifying your payment. Please wait...");
 
-            setCartNotice(
-              "Payment submitted. Please wait while payment verification is connected."
-            );
+              const verification = await verifyRazorpayPayment({
+                order_id: result.order_id,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              });
+
+              if (verification.payment_status !== "PAID") {
+                setCartNotice(
+                  `Payment status: ${verification.payment_status}. Your order is created, but payment is not confirmed as captured yet. Please check My Orders.`
+                );
+
+                setOrderPreview(null);
+                await refreshCart();
+                await handleOpenOrders();
+                return;
+              }
+
+              const reply =
+                `Payment successful! Your order ID is ${verification.order_id}.`;
+
+              setOrderPreview(null);
+              setCartNotice(reply);
+
+              setChatMessages((previous) => [
+                ...previous,
+                { role: "assistant", text: reply },
+              ]);
+
+              await refreshCart();
+              await handleOpenOrders();
+
+              if (voiceConversationRef.current) {
+                speakResponse(
+                  "Payment successful. Your food order has been confirmed."
+                );
+              }
+            } catch (err) {
+              const errorMessage =
+                err instanceof Error
+                  ? err.message
+                  : "Payment verification failed.";
+
+              console.error("Razorpay verification error:", err);
+
+              setCartNotice(
+                `${errorMessage} Please check My Orders before attempting another payment.`
+              );
+            }
           },
 
           modal: {
             ondismiss: function () {
               setCartNotice(
-                "Payment window closed. Your order is not confirmed as paid."
+                "Payment window closed. Your order was created, but payment is not confirmed. Please check My Orders."
               );
             },
           },
@@ -1240,14 +1328,18 @@ async function handleAddressMapPositionChange(
         };
 
         const razorpay = new RazorpayCheckout(options);
+
         razorpay.open();
 
+        // The backend order has already been created.
+        // Clear the preview to prevent duplicate order placement.
         setOrderPreview(null);
         return;
       }
 
       // CASH ON DELIVERY
-      const reply = `Order placed successfully! Your order ID is ${result.order_id}.`;
+      const reply =
+        `Order placed successfully! Your order ID is ${result.order_id}.`;
 
       setOrderPreview(null);
       setCartNotice(reply);
@@ -1258,13 +1350,13 @@ async function handleAddressMapPositionChange(
       ]);
 
       await refreshCart();
+      await handleOpenOrders();
 
       if (voiceConversationRef.current) {
         speakResponse(
           "Your order has been placed successfully. You can see your order ID on the screen."
         );
       }
-
     } catch (err) {
       const errorMessage =
         err instanceof Error
@@ -1283,7 +1375,6 @@ async function handleAddressMapPositionChange(
       if (voiceConversationRef.current) {
         speakResponse(errorMessage);
       }
-
     } finally {
       setCartBusy(false);
     }
@@ -1576,6 +1667,26 @@ async function handleAddressMapPositionChange(
   // DELIVERY DASHBOARD
   if (selectedRole === "delivery") {
     return <DeliveryDashboard onBack={() => setSelectedRole(null)} />;
+  }
+  // ADMIN DASHBOARD
+  if (selectedRole === "admin") {
+    if (!adminAuthenticated) {
+      return (
+        <AdminAuth
+          onLogin={() => setAdminAuthenticated(true)}
+          onBack={() => setSelectedRole(null)}
+        />
+      );
+    }
+
+    return (
+      <AdminDashboard
+        onLogout={() => {
+          setAdminAuthenticated(false);
+          setSelectedRole(null);
+        }}
+      />
+    );
   }
 
 
@@ -2258,7 +2369,7 @@ async function handleAddressMapPositionChange(
             )}
           </section>
         )}
-
+        
         {/* CUSTOMER ORDER HISTORY */}
         {showOrders && (
           <section className="search-box profile-section">
@@ -2271,7 +2382,10 @@ async function handleAddressMapPositionChange(
               <button
                 type="button"
                 className="back-button"
-                onClick={() => setShowOrders(false)}
+                onClick={() => {
+                  setShowOrders(false);
+                  setSelectedReceipt(null);
+                }}
               >
                 ← Back
               </button>
@@ -2286,9 +2400,7 @@ async function handleAddressMapPositionChange(
             </button>
 
             {ordersError && (
-              <p className="error" role="alert">
-                {ordersError}
-              </p>
+              <p className="error" role="alert">{ordersError}</p>
             )}
 
             {ordersLoading ? (
@@ -2301,81 +2413,330 @@ async function handleAddressMapPositionChange(
               </div>
             ) : (
               <div className="orders-list">
-                {customerOrders.map((order: any, index: number) => (
-                  <article
-                    className="search-box"
-                    key={order.id || order.order_id || index}
-                  >
-                    <h3>
-                      Order #{String(order.id || order.order_id || "N/A")}
-                    </h3>
+                {customerOrders.map((order: any, index: number) => {
+                  const orderId = String(order.order_id || order.id || "");
+                  const selectedId = selectedReceipt
+                    ? String(selectedReceipt.order_id || selectedReceipt.id || "")
+                    : "";
+                  const isReceiptOpen = selectedId === orderId;
 
-                    <p>
-                      Restaurant:{" "}
-                      {order.restaurant_name ||
-                        order.restaurant?.name ||
-                        "Restaurant"}
-                    </p>
+                  return (
+                    <article
+                      className="search-box"
+                      key={orderId || index}
+                    >
+                      <h3>Order #{orderId || "N/A"}</h3>
 
-                    <p>
-                      Total: ₹
-                      {order.total ??
-                        order.total_amount ??
-                        order.amount ??
-                        0}
-                    </p>
-
-                    <p>
-                      Order Status:{" "}
-                      <strong>{order.status || "Processing"}</strong>
-                    </p>
-
-                    <p>
-                      Payment Method:{" "}
-                      {order.payment?.method ||
-                        order.payment_method ||
-                        "Not available"}
-                    </p>
-
-                    <p>
-                      Payment Status:{" "}
-                      {order.payment?.status ||
-                        order.payment_status ||
-                        "Not available"}
-                    </p>
-
-                    {order.created_at && (
                       <p>
-                        Date:{" "}
-                        {new Date(order.created_at).toLocaleString("en-IN")}
+                        Restaurant:{" "}
+                        {order.restaurant?.name || order.restaurant_name || "Restaurant"}
                       </p>
-                    )}
 
-                    {["PLACED", "ACCEPTED"].includes(
-                      String(order.status || "").toUpperCase()
-                    ) &&
-                      String(
-                        order.payment?.status || order.payment_status || ""
-                      ).toUpperCase() !== "PAID" && (
-                        <button
-                          type="button"
-                          className="cancel-button"
-                          onClick={() =>
-                            void handleCancelCustomerOrder(
-                              String(order.id || order.order_id)
-                            )
-                          }
-                          disabled={ordersLoading}
-                        >
-                          Cancel Order
-                        </button>
+                      <p>
+                        Total: ₹{Number(order.total || 0).toFixed(2)}
+                      </p>
+
+                      <p>
+                        Order Status: <strong>{order.status || "Processing"}</strong>
+                      </p>
+
+                      <p>
+                        Payment Method:{" "}
+                        {order.payment?.method || order.payment_method || "Not available"}
+                      </p>
+
+                      <p>
+                        Payment Status:{" "}
+                        {order.payment?.status || order.payment_status || "Not available"}
+                      </p>
+                      {/* RAZORPAY REFUND DETAILS */}
+                      {String(order.payment?.method || "").toUpperCase() === "RAZORPAY" &&
+                        String(order.status || "").toUpperCase() === "CANCELLED" &&
+                        ["PENDING", "PROCESSED", "FAILED"].includes(
+                          String(order.payment?.refund_status || "").toUpperCase()
+                        ) && (
+                          <div className={`refund-card refund-${String(
+                            order.payment.refund_status
+                          ).toLowerCase()}`}>
+                            <h3>
+                              💳 Refund Details
+                            </h3>
+
+                            {String(order.payment.refund_status).toUpperCase() === "PENDING" && (
+                              <>
+                                <strong>⏳ Refund initiated</strong>
+                                <p>
+                                  Your refund request has been sent to Razorpay and is being processed.
+                                </p>
+                              </>
+                            )}
+
+                            {String(order.payment.refund_status).toUpperCase() === "PROCESSED" && (
+                              <>
+                                <strong>✓ Refund processed</strong>
+                                <p>
+                                  Your refund has been processed successfully by Razorpay.
+                                </p>
+                                <p>
+                                  The amount may take 5–7 working days to reach your bank account.
+                                </p>
+                              </>
+                            )}
+
+                            {String(order.payment.refund_status).toUpperCase() === "FAILED" && (
+                              <>
+                                <strong>⚠️ Refund failed</strong>
+                                <p>
+                                  Your refund could not be processed. Please contact customer support.
+                                </p>
+                              </>
+                            )}
+
+                            <div className="refund-detail-row">
+                              <span>Refund Amount</span>
+                              <strong>
+                                ₹{(
+                                  Number(order.payment.amount_paise || 0) / 100 ||
+                                  Number(order.total || 0)
+                                ).toFixed(2)}
+                              </strong>
+                            </div>
+
+                            {order.payment.razorpay_refund_id && (
+                              <div className="refund-detail-row">
+                                <span>Refund ID</span>
+                                <strong>{order.payment.razorpay_refund_id}</strong>
+                              </div>
+                            )}
+
+                            {order.payment.refunded_at && (
+                              <div className="refund-detail-row">
+                                <span>Refund Date</span>
+                                <strong>
+                                  {new Date(order.payment.refunded_at).toLocaleString("en-IN")}
+                                </strong>
+                              </div>
+                            )}
+
+                            <div className="refund-detail-row">
+                              <span>Payment Method</span>
+                              <strong>Razorpay</strong>
+                            </div>
+                          </div>
+                        )}
+
+                      {order.created_at && (
+                        <p>
+                          Date: {new Date(order.created_at).toLocaleString("en-IN")}
+                        </p>
                       )}
-                  </article>
-                ))}
+
+                      <button
+                        type="button"
+                        className="profile-button"
+                        onClick={() => setSelectedReceipt(isReceiptOpen ? null : order)}
+                      >
+                        {isReceiptOpen ? "🧾 Hide Receipt" : "🧾 View Receipt"}
+                      </button>
+
+                      {/* RECEIPT DIRECTLY UNDER ITS ORDER */}
+                      {isReceiptOpen && (
+                        <section className="receipt-section">
+                          <div className="profile-header">
+                            <div>
+                              <h2>🧾 Order Receipt</h2>
+                              <p>Order #{orderId}</p>
+                            </div>
+
+                            <button
+                              type="button"
+                              className="back-button"
+                              onClick={() => setSelectedReceipt(null)}
+                            >
+                              ✕ Close
+                            </button>
+                          </div>
+
+                          <hr />
+
+                          <h3>Restaurant Details</h3>
+                          <p>
+                            <strong>Restaurant:</strong>{" "}
+                            {order.restaurant?.name || order.restaurant_name || "Not available"}
+                          </p>
+                          <p>
+                            <strong>Order Date:</strong>{" "}
+                            {order.created_at
+                              ? new Date(order.created_at).toLocaleString("en-IN")
+                              : "Not available"}
+                          </p>
+                          <p>
+                            <strong>Order Status:</strong> {order.status || "Processing"}
+                          </p>
+
+                          <hr />
+
+                          <h3>Ordered Items</h3>
+                          {(order.items || []).map((item: any, itemIndex: number) => {
+                            const price = Number(item.unit_price ?? item.price ?? 0);
+                            const quantity = Number(item.quantity || 0);
+                            const itemTotal = Number(item.item_total ?? price * quantity);
+
+                            return (
+                              <div
+                                className="cart-line"
+                                key={item.id || item.dish_id || itemIndex}
+                              >
+                                <div>
+                                  <strong>{item.dish_name || item.name || "Food Item"}</strong>
+                                  <small>₹{price.toFixed(2)} × {quantity}</small>
+                                </div>
+                                <strong>₹{itemTotal.toFixed(2)}</strong>
+                              </div>
+                            );
+                          })}
+
+                          <hr />
+
+                          <h3>Bill Summary</h3>
+                          {[
+                            ["Subtotal", order.subtotal],
+                            ["Delivery Fee", order.delivery_fee],
+                            ["Peak Fee", order.peak_fee],
+                            ["Surge Fee", order.surge_fee],
+                          ].map(([label, value]) => (
+                            <div className="cart-total" key={String(label)}>
+                              <span>{label}</span>
+                              <strong>₹{Number(value || 0).toFixed(2)}</strong>
+                            </div>
+                          ))}
+
+                          <div className="cart-total">
+                            <span>Delivery Distance</span>
+                            <strong>
+                              {Number(order.delivery_distance_km || 0).toFixed(2)} km
+                            </strong>
+                          </div>
+
+                          <div className="cart-total preview-grand-total">
+                            <strong>Total</strong>
+                            <strong>₹{Number(order.total || 0).toFixed(2)}</strong>
+                          </div>
+
+                          <hr />
+
+                          <h3>Payment Details</h3>
+                          <p>
+                            <strong>Payment Method:</strong>{" "}
+                            {order.payment?.method || order.payment_method || "Not available"}
+                          </p>
+                          <p>
+                            <strong>Payment Status:</strong>{" "}
+                            {order.payment?.status || order.payment_status || "Not available"}
+                          </p>
+                          {order.payment?.razorpay_payment_id && (
+                            <p>
+                              <strong>Payment ID:</strong>{" "}
+                              {order.payment.razorpay_payment_id}
+                            </p>
+                          )}
+
+                          <hr />
+
+                          <h3>Delivery Address</h3>
+                          {order.delivery_address ? (
+                            <p>
+                              {typeof order.delivery_address === "string"
+                                ? order.delivery_address
+                                : [
+                                    order.delivery_address.line1,
+                                    order.delivery_address.line2,
+                                    order.delivery_address.city,
+                                    order.delivery_address.state,
+                                    order.delivery_address.pincode,
+                                  ].filter(Boolean).join(", ")}
+                            </p>
+                          ) : (
+                            <p>Delivery address not available</p>
+                          )}
+
+                          <hr />
+
+                          <h3>Delivery Details</h3>
+                          <p>
+                            <strong>Delivery Partner:</strong>{" "}
+                            {order.delivery?.partner_name || "Not assigned"}
+                          </p>
+                          <p>
+                            <strong>Partner Phone:</strong>{" "}
+                            {order.delivery?.partner_phone || "Not available"}
+                          </p>
+                          <p>
+                            <strong>Delivery Status:</strong>{" "}
+                            {order.delivery?.assignment_status || "Not assigned"}
+                          </p>
+                          <p>
+                            <strong>Assigned At:</strong>{" "}
+                            {order.delivery?.assigned_at
+                              ? new Date(order.delivery.assigned_at).toLocaleString("en-IN")
+                              : "Not available"}
+                          </p>
+                          <p>
+                            <strong>Picked Up At:</strong>{" "}
+                            {order.delivery?.picked_up_at
+                              ? new Date(order.delivery.picked_up_at).toLocaleString("en-IN")
+                              : "Not picked up yet"}
+                          </p>
+                          <p>
+                            <strong>Delivered At:</strong>{" "}
+                            {order.delivery?.delivered_at
+                              ? new Date(order.delivery.delivered_at).toLocaleString("en-IN")
+                              : "Not delivered yet"}
+                          </p>
+
+                          <hr />
+
+                          <button
+                            type="button"
+                            className="checkout-button"
+                            onClick={() => window.print()}
+                          >
+                            🖨️ Print Receipt
+                          </button>
+                        </section>
+                      )}
+
+                      {["PLACED", "ACCEPTED"].includes(
+                        String(order.status || "").toUpperCase()
+                      ) &&
+                        (
+                          String(
+                            order.payment?.status || order.payment_status || ""
+                          ).toUpperCase() !== "PAID" ||
+                          (
+                            String(order.payment?.method || "").toUpperCase() === "RAZORPAY" &&
+                            String(order.payment?.refund_status || "NONE").toUpperCase() === "NONE"
+                          )
+                        ) && (
+                          <button
+                            type="button"
+                            className="cancel-button"
+                            onClick={() =>
+                              void handleCancelCustomerOrder(orderId)
+                            }
+                            disabled={ordersLoading}
+                          >
+                            Cancel Order
+                          </button>
+                        )}
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
         )}
+
 
         {/* GENIE CHAT AND RESTAURANTS */}
         {!showProfile && !showOrders && (
@@ -2573,6 +2934,82 @@ async function handleAddressMapPositionChange(
                         {loading ? "Searching..." : "Find Restaurants"}
                       </button>
                     </div>
+                  </section>
+                  
+                  {/* CUSTOMER AVAILABLE OFFERS */}
+                  <section className="customer-offers-section">
+                    <div className="section-heading">
+                      <div>
+                        <span className="welcome-tag">SPECIAL DEALS</span>
+                        <h2>Offers for You 🎉</h2>
+                        <p>Save more on your favourite food.</p>
+                      </div>
+                    </div>
+
+                    {offersLoading && (
+                      <p className="empty">Loading available offers...</p>
+                    )}
+
+                    {offersError && (
+                      <p className="error" role="alert">{offersError}</p>
+                    )}
+
+                    {!offersLoading && !offersError && customerOffers.length === 0 && (
+                      <p className="empty">No offers available right now. Check back soon!</p>
+                    )}
+
+                    {!offersLoading && customerOffers.length > 0 && (
+                      <div className="customer-offers-grid">
+                        {customerOffers.map((offer) => (
+                          <article className="customer-offer-card" key={offer.id}>
+                            <span className="offer-tag">
+                              {offer.offer_category.replace(/_/g, " ")}
+                            </span>
+
+                            <h3>{offer.title}</h3>
+
+                            {offer.description && <p>{offer.description}</p>}
+
+                            <div className="offer-discount">
+                              {offer.discount_type === "PERCENTAGE"
+                                ? `${offer.discount_value}% OFF`
+                                : `₹${offer.discount_value} OFF`}
+                            </div>
+
+                            <p>
+                              Minimum order: ₹{offer.min_order_value}
+                            </p>
+
+                            {offer.max_discount !== null && (
+                              <p>Maximum discount: ₹{offer.max_discount}</p>
+                            )}
+
+                            {offer.restaurant_name && (
+                              <p>Restaurant: {offer.restaurant_name}</p>
+                            )}
+
+                            {offer.code && (
+                              <div className="offer-code">
+                                <span>Coupon Code</span>
+                                <strong>{offer.code}</strong>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void navigator.clipboard.writeText(offer.code || "");
+                                  }}
+                                >
+                                  Copy
+                                </button>
+                              </div>
+                            )}
+
+                            <small>
+                              {offer.target === "FOOD" ? "Food discount" : "Delivery discount"}
+                            </small>
+                          </article>
+                        ))}
+                      </div>
+                    )}
                   </section>
 
                   {error && (
@@ -2932,7 +3369,7 @@ async function handleAddressMapPositionChange(
                     {orderPreview.items?.map((item: any, index: number) => (
                       <div
                         className="cart-line"
-                        key={item.dish_id || index}
+                        key={item.id || item.dish_id || index}
                       >
                         <div>
                           <strong>
@@ -2968,6 +3405,31 @@ async function handleAddressMapPositionChange(
                     </strong>
                   </div>
 
+                  <div className="cart-total">
+                    <span>Peak Fee</span>
+                    <strong>
+                      ₹{Number(orderPreview.peak_fee || 0).toFixed(2)}
+                    </strong>
+                  </div>
+
+                  <div className="cart-total">
+                    <span>Surge Fee</span>
+                    <strong>
+                      ₹{Number(orderPreview.surge_fee || 0).toFixed(2)}
+                    </strong>
+                  </div>
+                  {Number(orderPreview.offer_discount || 0) > 0 && (
+                    <div className="cart-total offer-discount-row">
+                      <span>
+                        🎉 {orderPreview.offer_title || "Offer Discount"}
+                      </span>
+
+                      <strong>
+                        -₹{Number(orderPreview.offer_discount).toFixed(2)}
+                      </strong>
+                    </div>
+                  )}
+                  
                   <div className="cart-total preview-grand-total">
                     <span>Total payable</span>
 

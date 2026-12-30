@@ -8,8 +8,9 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000
 const CUSTOMER_TOKEN_KEY = "twiggy_access_token";
 const RESTAURANT_TOKEN_KEY = "twiggy_restaurant_token";
 const DELIVERY_TOKEN_KEY = "twiggy_delivery_token";
+const ADMIN_TOKEN_KEY = "twiggy_admin_token";
 
-type UserRole = "customer" | "restaurant" | "delivery";
+type UserRole = "customer" | "restaurant" | "delivery" | "admin";
 
 function getTokenKey(role: UserRole): string {
   switch (role) {
@@ -19,6 +20,8 @@ function getTokenKey(role: UserRole): string {
       return RESTAURANT_TOKEN_KEY;
     case "delivery":
       return DELIVERY_TOKEN_KEY;
+    case "admin":
+      return ADMIN_TOKEN_KEY;
   }
 }
 
@@ -233,6 +236,14 @@ export interface RestaurantAccount {
   email: string;
   full_name: string;
   restaurant?: Restaurant;
+}
+
+export async function getRestaurantAccountProfile(): Promise<RestaurantAccount> {
+  return apiRequest<RestaurantAccount>(
+    "/api/restaurant/auth/me",
+    {},
+    "restaurant"
+  );
 }
 
 export interface DeliveryPartnerProfile {
@@ -474,6 +485,33 @@ export async function loginRestaurant(
   return data;
 }
 
+
+export interface RestaurantRecoveryRequest {
+  restaurant_id: string;
+  new_email: string;
+  new_password: string;
+  reason: string;
+}
+
+export interface RestaurantRecoveryResponse {
+  message: string;
+  request_id: string;
+  restaurant_id: string;
+  status: string;
+}
+
+export async function requestRestaurantAccountRecovery(
+  details: RestaurantRecoveryRequest
+): Promise<RestaurantRecoveryResponse> {
+  return apiRequest<RestaurantRecoveryResponse>(
+    "/api/restaurant/auth/recovery/request",
+    {
+      method: "POST",
+      body: JSON.stringify(details),
+    }
+  );
+}
+
 export async function getRestaurantProfile(): Promise<RestaurantAccount> {
   return apiRequest(
     "/api/restaurant/auth/me",
@@ -490,6 +528,103 @@ export function logoutRestaurant(): void {
   removeToken("restaurant");
 }
 
+
+// ==========================================
+// CUSTOMER AVAILABLE OFFERS
+// ==========================================
+
+export interface CustomerOffer {
+  id: string;
+  title: string;
+  description: string | null;
+
+  offer_category: string;
+  target: "FOOD" | "DELIVERY";
+  trigger_type: "COUPON" | "AUTOMATIC";
+  code: string | null;
+
+  discount_type: "FIXED" | "PERCENTAGE";
+  discount_value: number;
+  max_discount: number | null;
+  min_order_value: number;
+
+  start_at: string | null;
+  end_at: string | null;
+
+  restaurant_id: string | null;
+  restaurant_name: string | null;
+
+  eligibility_type: string;
+}
+
+export interface CustomerOffersResponse {
+  total_offers: number;
+  offers: CustomerOffer[];
+}
+
+export async function getAvailableCustomerOffers(): Promise<CustomerOffersResponse> {
+  return apiRequest<CustomerOffersResponse>(
+    "/api/offers/available",
+    {},
+    "customer"
+  );
+}
+
+// ==========================================
+// RESTAURANT OFFER MANAGEMENT
+// ==========================================
+
+export interface RestaurantOffer {
+  offer_id: string;
+  title: string;
+  description: string | null;
+  offer_category: string;
+  target: "FOOD" | "DELIVERY";
+  trigger_type: "COUPON" | "AUTOMATIC";
+  code: string | null;
+  discount_type: "FIXED" | "PERCENTAGE";
+  discount_value: number;
+  max_discount: number | null;
+  min_order_value: number;
+  start_at: string | null;
+  end_at: string | null;
+  offer_type: "DISCOUNT" | "BOGO";
+  platform_funding_percent: number;
+  restaurant_funding_percent: number;
+  restaurant_participation_required: boolean;
+  participation_status:
+    | "ACCEPTED"
+    | "DECLINED"
+    | "NOT_RESPONDED";
+}
+
+export interface RestaurantOffersResponse {
+  restaurant_id: string;
+  total_offers: number;
+  offers: RestaurantOffer[];
+}
+
+export async function getRestaurantOffers(): Promise<RestaurantOffersResponse> {
+  return apiRequest(
+    "/api/restaurant/manage/offers",
+    {},
+    "restaurant"
+  );
+}
+
+export async function updateRestaurantOfferParticipation(
+  offerId: string,
+  status: "ACCEPTED" | "DECLINED"
+) {
+  return apiRequest(
+    `/api/restaurant/manage/offers/${encodeURIComponent(offerId)}/participation`,
+    {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    },
+    "restaurant"
+  );
+}
 // ==========================================
 // RESTAURANT ORDER MANAGEMENT
 // ==========================================
@@ -669,8 +804,59 @@ export async function getDeliveryOrders(): Promise<DeliveryOrdersResponse> {
     total: Number(data.total || 0),
     open_requests: data.open_requests || [],
     active_orders: data.active_orders || [],
+    orders: data.orders || [],
   };
 }
+
+// ADMIN AUTHENTICATION
+
+export interface AdminLoginResponse {
+  message: string;
+  access_token: string;
+  token_type: string;
+  admin: {
+    id: string;
+    full_name: string;
+    email: string;
+  };
+}
+
+export interface AdminProfile {
+  id: string;
+  full_name: string;
+  email: string;
+  is_active: boolean;
+}
+
+export async function loginAdmin(
+  email: string,
+  password: string
+): Promise<AdminLoginResponse> {
+  const data = await apiRequest<AdminLoginResponse>(
+    "/api/admin/auth/login",
+    {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }
+  );
+
+  saveToken("admin", data.access_token);
+  return data;
+}
+
+export async function getAdminProfile(): Promise<AdminProfile> {
+  return apiRequest("/api/admin/auth/me", {}, "admin");
+}
+
+export function isAdminLoggedIn(): boolean {
+  return Boolean(getToken("admin"));
+}
+
+export function logoutAdmin(): void {
+  removeToken("admin");
+}
+
+
 
 export async function acceptDeliveryOrder(orderId: string) {
   return apiRequest(
@@ -710,7 +896,7 @@ export async function collectCODPayment(orderId: string) {
 
 export async function updateDeliveryAvailability(
   isAvailable: boolean
-): Promise<{ message: string; is_available?: boolean }> {
+) {
   return apiRequest(
     `/api/delivery/availability?is_available=${isAvailable}`,
     {
@@ -720,19 +906,22 @@ export async function updateDeliveryAvailability(
   );
 }
 
-// ==========================================
-// CUSTOMER ORDER TRACKING
-// ==========================================
-
 export interface CustomerOrder {
   order_id: string;
   status: string;
+
+  // Order price details
   subtotal: number;
   delivery_fee: number;
+  peak_fee: number;
+  surge_fee: number;
+  delivery_distance_km: number;
   total: number;
+
   delivery_address: DeliveryAddress | Record<string, unknown>;
   created_at: string | null;
 
+  // Restaurant details
   restaurant: {
     restaurant_id: string;
     name: string;
@@ -740,8 +929,19 @@ export interface CustomerOrder {
     cuisine: string;
   } | null;
 
+  // Ordered food items
   items: OrderItem[];
 
+  // Payment details
+  payment: {
+    method: string;
+    status: string;
+    provider: string | null;
+    amount_paise: number | null;
+    razorpay_payment_id: string | null;
+  } | null;
+
+  // Delivery partner details
   delivery: {
     assignment_status: string;
     partner_id: string | null;
@@ -752,6 +952,7 @@ export interface CustomerOrder {
     delivered_at: string | null;
   } | null;
 }
+
 
 export async function getCustomerOrders(): Promise<CustomerOrder[]> {
   const data = await apiRequest<{
@@ -870,6 +1071,35 @@ export async function placeCartOrder(
     "customer"
   );
 }
+
+
+export interface VerifyPaymentRequest {
+  order_id: string;
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+export interface VerifyPaymentResponse {
+  message: string;
+  order_id: string;
+  payment_status: string;
+  order_status: string;
+}
+
+export async function verifyRazorpayPayment(
+  details: VerifyPaymentRequest
+): Promise<VerifyPaymentResponse> {
+  return apiRequest<VerifyPaymentResponse>(
+    "/api/payments/verify",
+    {
+      method: "POST",
+      body: JSON.stringify(details),
+    },
+    "customer"
+  );
+}
+
 export async function trackCartOrder(orderId: string): Promise<CustomerOrder> {
   return apiRequest(`/api/cart/orders/${encodeURIComponent(orderId)}/track`, {}, "customer");
 }
@@ -877,6 +1107,28 @@ export async function trackCartOrder(orderId: string): Promise<CustomerOrder> {
 
 export async function getManagedRestaurantProfile() {
   return apiRequest<any>("/api/restaurant/manage/profile", {}, "restaurant");
+}
+
+export async function updateRestaurantEmail(
+  newEmail: string,
+  password: string
+) {
+  return apiRequest<{
+    message: string;
+    account_id: string;
+    restaurant_id: string;
+    new_email: string;
+  }>(
+    "/api/restaurant/auth/email",
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        new_email: newEmail,
+        password,
+      }),
+    },
+    "restaurant"
+  );
 }
 
 export async function updateManagedRestaurantProfile(data: {
@@ -1001,9 +1253,7 @@ export async function updateRestaurantDishAvailability(
 // ==========================================
 
 export type PasswordResetRole =
-  | "customer"
-  | "restaurant"
-  | "delivery";
+  "customer" | "restaurant" | "delivery" | "admin";
 
 export interface ForgotPasswordResponse {
   message: string;
@@ -1061,4 +1311,526 @@ export async function resetPassword(
       new_password: newPassword,
     }),
   });
+}
+
+
+// ==========================================
+// ADMIN DASHBOARD APIs
+// ==========================================
+
+export interface AdminOverview {
+  total_customers: number;
+  total_restaurants: number;
+  total_restaurant_accounts: number;
+  total_delivery_partners: number;
+  available_delivery_partners: number;
+  total_orders: number;
+  admin: string;
+}
+
+export interface AdminOrder {
+  order_id: string;
+  status: string;
+  restaurant_id: string;
+  restaurant_name: string | null;
+  customer_id: string;
+  subtotal: number;
+  delivery_fee: number;
+  peak_fee: number;
+  surge_fee: number;
+  delivery_distance_km: number;
+  commission_rate: number;
+  commission_amount: number;
+  restaurant_earning: number;
+  total: number;
+  payment_method: string | null;
+  payment_status: string | null;
+  delivery_partner: string | null;
+  delivery_status: string | null;
+  created_at: string | null;
+}
+
+export interface AdminRestaurant {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  rating: number;
+  is_open: boolean;
+  price_band: string | number;
+}
+
+export interface AdminDeliveryPartner {
+  id: string;
+  full_name: string;
+  email: string;
+  phone: string;
+  city: string;
+  is_available: boolean;
+  is_active: boolean;
+}
+
+export interface AdminFinance {
+  total_food_sales: number;
+  total_restaurant_commission: number;
+  total_restaurant_earnings: number;
+  total_customer_delivery_charges: number;
+  total_customer_payments_received: number;
+  delivery_partner_paid: number;
+  delivery_partner_pending: number;
+  currency: string;
+  note: string;
+}
+
+export interface AdminReport {
+  orders: number;
+  food_sales: number;
+  delivery_charges: number;
+  restaurant_commission: number;
+  restaurant_earnings: number;
+  customer_order_total: number;
+}
+
+
+export interface AdminRestaurantRecoveryRequest {
+  request_id: string;
+  restaurant_id: string;
+  restaurant_name: string | null;
+  new_email: string;
+  reason: string;
+  status: string;
+  created_at: string | null;
+  reviewed_at: string | null;
+}
+
+export interface AdminRestaurantRecoveryResponse {
+  total_requests: number;
+  requests: AdminRestaurantRecoveryRequest[];
+}
+
+export interface AdminRestaurantRecoveryReviewResponse {
+  message: string;
+  request_id: string;
+  restaurant_id: string;
+  status: string;
+}
+
+
+export async function getAdminOverview(): Promise<AdminOverview> {
+  return apiRequest("/api/admin/overview", {}, "admin");
+}
+
+export async function getAdminOrders(
+  search = "",
+  status = "ALL"
+) {
+  const params = new URLSearchParams();
+
+  if (search.trim()) {
+    params.set("search", search.trim());
+  }
+
+  if (status !== "ALL") {
+    params.set("status", status);
+  }
+
+  const query = params.toString();
+
+  return apiRequest<{
+    total_orders: number;
+    orders: AdminOrder[];
+  }>(
+    `/api/admin/orders${query ? `?${query}` : ""}`,
+    {},
+    "admin"
+  );
+}
+
+export async function getAdminRestaurants() {
+  return apiRequest<{
+    total_restaurants: number;
+    restaurants: AdminRestaurant[];
+  }>("/api/admin/restaurants", {}, "admin");
+}
+
+export async function getAdminDeliveryPartners() {
+  return apiRequest<{
+    total_delivery_partners: number;
+    delivery_partners: AdminDeliveryPartner[];
+  }>("/api/admin/delivery-partners", {}, "admin");
+}
+
+
+export async function updateAdminRestaurantStatus(
+  restaurantId: string,
+  isOpen: boolean
+) {
+  return apiRequest<{
+    message: string;
+    restaurant_id: string;
+    restaurant_name: string;
+    is_open: boolean;
+  }>(
+    `/api/admin/restaurants/${restaurantId}/status`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ is_open: isOpen }),
+    },
+    "admin"
+  );
+}
+
+export async function updateAdminDeliveryPartnerStatus(
+  partnerId: string,
+  isActive: boolean
+) {
+  return apiRequest<{
+    message: string;
+    partner_id: string;
+    full_name: string;
+    is_active: boolean;
+    is_available: boolean;
+  }>(
+    `/api/admin/delivery-partners/${partnerId}/status`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ is_active: isActive }),
+    },
+    "admin"
+  );
+}
+
+export async function updateAdminOrderStatus(
+  orderId: string,
+  status: string
+) {
+  return apiRequest<{
+    message: string;
+    order_id: string;
+    previous_status: string;
+    status: string;
+  }>(
+    `/api/admin/orders/${orderId}/status`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    },
+    "admin"
+  );
+}
+
+export async function getAdminFinance(): Promise<AdminFinance> {
+  return apiRequest("/api/admin/finance", {}, "admin");
+}
+
+export async function getAdminReports(
+  period: "daily" | "weekly" | "monthly"
+) {
+  return apiRequest<{
+    period: string;
+    reports: Record<string, AdminReport>;
+  }>(
+    `/api/admin/reports?period=${period}`,
+    {},
+    "admin"
+  );
+}
+
+
+export async function getAdminRestaurantRecoveryRequests(
+  status = "PENDING"
+): Promise<AdminRestaurantRecoveryResponse> {
+  return apiRequest<AdminRestaurantRecoveryResponse>(
+    `/api/admin/restaurant-recovery-requests?status=${encodeURIComponent(status)}`,
+    {},
+    "admin"
+  );
+}
+
+export async function reviewAdminRestaurantRecoveryRequest(
+  requestId: string,
+  status: "APPROVED" | "REJECTED",
+  ownershipVerified = false
+): Promise<AdminRestaurantRecoveryReviewResponse> {
+  return apiRequest<AdminRestaurantRecoveryReviewResponse>(
+    `/api/admin/restaurant-recovery-requests/${encodeURIComponent(requestId)}/review`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        status,
+        ownership_verified: ownershipVerified,
+      }),
+    },
+    "admin"
+  );
+}
+
+// ==========================================
+// ADMIN OFFER MANAGEMENT
+// ==========================================
+
+
+export interface AdminOffer {
+  id: string;
+  title: string;
+  description: string | null;
+
+  offer_category: string;
+  target: "FOOD" | "DELIVERY";
+  trigger_type: "COUPON" | "AUTOMATIC";
+  code: string | null;
+
+  discount_type: "FIXED" | "PERCENTAGE";
+  discount_value: number;
+  max_discount: number | null;
+  min_order_value: number;
+
+  start_at: string;
+  end_at: string;
+  usage_limit: number | null;
+  usage_count: number;
+  is_active: boolean;
+
+  // Advanced promotion settings
+  eligibility_type:
+    | "ALL_CUSTOMERS"
+    | "NEW_CUSTOMERS"
+    | "EXISTING_CUSTOMERS";
+
+  per_user_limit: number | null;
+  restaurant_id: string | null;
+
+  offer_type: "DISCOUNT" | "BOGO";
+  buy_quantity: number | null;
+  free_quantity: number | null;
+
+  platform_funding_percent: number;
+  restaurant_funding_percent: number;
+  restaurant_participation_required: boolean;
+  allow_platform_only: boolean;
+
+  platform_budget: number | null;
+  platform_spent: number;
+  platform_reserved: number;
+
+  created_at: string;
+}
+
+export interface AdminOfferPayload {
+  title: string;
+  description?: string | null;
+
+  offer_category: string;
+  target: "FOOD" | "DELIVERY";
+  trigger_type: "COUPON" | "AUTOMATIC";
+  code?: string | null;
+
+  discount_type: "FIXED" | "PERCENTAGE";
+  discount_value: number;
+  max_discount?: number | null;
+  min_order_value: number;
+
+  start_at: string;
+  end_at: string;
+  usage_limit?: number | null;
+  is_active: boolean;
+
+  // Advanced promotion settings
+  eligibility_type:
+    | "ALL_CUSTOMERS"
+    | "NEW_CUSTOMERS"
+    | "EXISTING_CUSTOMERS";
+
+  per_user_limit?: number | null;
+  restaurant_id?: string | null;
+
+  offer_type: "DISCOUNT" | "BOGO";
+  buy_quantity?: number | null;
+  free_quantity?: number | null;
+
+  platform_funding_percent: number;
+  restaurant_funding_percent: number;
+  restaurant_participation_required: boolean;
+  allow_platform_only: boolean;
+
+  platform_budget?: number | null;
+}
+
+
+export interface AdminOffer {
+  id: string;
+  title: string;
+  description: string | null;
+
+  offer_category: string;
+  target: "FOOD" | "DELIVERY";
+  trigger_type: "COUPON" | "AUTOMATIC";
+  code: string | null;
+
+  discount_type: "FIXED" | "PERCENTAGE";
+  discount_value: number;
+  max_discount: number | null;
+  min_order_value: number;
+
+  start_at: string;
+  end_at: string;
+  usage_limit: number | null;
+  usage_count: number;
+  is_active: boolean;
+
+  // Advanced promotion settings
+  eligibility_type:
+    | "ALL_CUSTOMERS"
+    | "NEW_CUSTOMERS"
+    | "EXISTING_CUSTOMERS";
+
+  per_user_limit: number | null;
+  restaurant_id: string | null;
+
+  offer_type: "DISCOUNT" | "BOGO";
+  buy_quantity: number | null;
+  free_quantity: number | null;
+
+  platform_funding_percent: number;
+  restaurant_funding_percent: number;
+  restaurant_participation_required: boolean;
+  allow_platform_only: boolean;
+
+  platform_budget: number | null;
+  platform_spent: number;
+  platform_reserved: number;
+
+  created_at: string;
+}
+
+export interface AdminOfferPayload {
+  title: string;
+  description?: string | null;
+
+  offer_category: string;
+  target: "FOOD" | "DELIVERY";
+  trigger_type: "COUPON" | "AUTOMATIC";
+  code?: string | null;
+
+  discount_type: "FIXED" | "PERCENTAGE";
+  discount_value: number;
+  max_discount?: number | null;
+  min_order_value: number;
+
+  start_at: string;
+  end_at: string;
+  usage_limit?: number | null;
+  is_active: boolean;
+
+  // Advanced promotion settings
+  eligibility_type:
+    | "ALL_CUSTOMERS"
+    | "NEW_CUSTOMERS"
+    | "EXISTING_CUSTOMERS";
+
+  per_user_limit?: number | null;
+  restaurant_id?: string | null;
+
+  offer_type: "DISCOUNT" | "BOGO";
+  buy_quantity?: number | null;
+  free_quantity?: number | null;
+
+  platform_funding_percent: number;
+  restaurant_funding_percent: number;
+  restaurant_participation_required: boolean;
+  allow_platform_only: boolean;
+
+  platform_budget?: number | null;
+}
+
+
+export interface AdminOffersResponse {
+  total_offers: number;
+  offers: AdminOffer[];
+}
+
+export interface AdminOfferMutationResponse {
+  message: string;
+  offer: AdminOffer;
+}
+
+export interface AdminOfferStatusResponse {
+  message: string;
+  offer_id: string;
+  is_active: boolean;
+}
+
+export interface AdminOfferDeleteResponse {
+  message: string;
+}
+
+export async function createAdminOffer(
+  details: AdminOfferPayload
+): Promise<AdminOfferMutationResponse> {
+  return apiRequest(
+    "/api/admin/offers",
+    {
+      method: "POST",
+      body: JSON.stringify(details),
+    },
+    "admin"
+  );
+}
+
+export async function getAdminOffers(): Promise<AdminOffersResponse> {
+  return apiRequest(
+    "/api/admin/offers",
+    {},
+    "admin"
+  );
+}
+
+export async function getAdminOffer(
+  offerId: string
+): Promise<AdminOffer> {
+  return apiRequest(
+    `/api/admin/offers/${encodeURIComponent(offerId)}`,
+    {},
+    "admin"
+  );
+}
+
+export async function updateAdminOffer(
+  offerId: string,
+  details: AdminOfferPayload
+): Promise<AdminOfferMutationResponse> {
+  return apiRequest(
+    `/api/admin/offers/${encodeURIComponent(offerId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(details),
+    },
+    "admin"
+  );
+}
+
+export async function deleteAdminOffer(
+  offerId: string
+): Promise<AdminOfferDeleteResponse> {
+  return apiRequest<AdminOfferDeleteResponse>(
+    `/api/admin/offers/${offerId}`,
+    {
+      method: "DELETE",
+    },
+    "admin"
+  );
+}
+
+export async function updateAdminOfferStatus(
+  offerId: string,
+  isActive: boolean
+): Promise<AdminOfferStatusResponse> {
+  return apiRequest<AdminOfferStatusResponse>(
+    `/api/admin/offers/${offerId}/status`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ is_active: isActive }),
+    },
+    "admin"
+  );
 }

@@ -16,6 +16,7 @@ from app.models.models import (
     User,
     RestaurantAccount,
     DeliveryPartner,
+    AdminAccount,
     PasswordResetOTP,
 )
 
@@ -31,7 +32,7 @@ router = APIRouter(
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-ACCOUNT_TYPES = ("customer", "restaurant", "delivery")
+ACCOUNT_TYPES = ("customer", "restaurant", "delivery", "admin")
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -91,6 +92,15 @@ def get_account(db: Session, account_type: str, email: str):
             return None
 
         return account
+    if account_type == "admin":
+        account = db.query(AdminAccount).filter(
+            AdminAccount.email == email
+        ).first()
+
+        if account and not account.is_active:
+            return None
+
+        return account
 
     return None
 
@@ -107,6 +117,10 @@ def get_account_by_id(db: Session, account_type: str, account_id: str):
     if account_type == "delivery":
         return db.query(DeliveryPartner).filter(
             DeliveryPartner.id == account_id
+        ).first()
+    if account_type == "admin":
+        return db.query(AdminAccount).filter(
+            AdminAccount.id == account_id
         ).first()
 
     return None
@@ -257,7 +271,7 @@ def verify_password_reset_otp(
         from fastapi import HTTPException
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
 
-    if account_type in ("restaurant", "delivery") and not account.is_active:
+    if account_type in ("restaurant", "delivery", "admin") and not account.is_active:
         record.used_at = now
         db.commit()
 
