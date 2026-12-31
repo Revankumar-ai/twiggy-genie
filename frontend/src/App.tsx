@@ -327,8 +327,16 @@ async function handleAddressMapPositionChange(
   const submitVoiceRef = useRef(false);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const isSpeakingRef = useRef(false);
+  // HUMAN SPEECH DETECTION
+  const humanSpeechDetectedRef = useRef(false);
+  const humanSpeechTimerRef = useRef<number | null>(null);
+  const voiceMonitorStreamRef = useRef<MediaStream | null>(null);
+  const voiceMonitorContextRef = useRef<AudioContext | null>(null);
+  const voiceMonitorFrameRef = useRef<number | null>(null);
+  const voiceMonitorActiveRef = useRef(false);
   const voiceRestartTimerRef = useRef<number | null>(null);
   const voiceSubmitTimerRef = useRef<number | null>(null);
+
 
   // STOP ONLY GENIE AUDIO. KEEP THE MICROPHONE ACTIVE.
   function stopGenieSpeaking() {
@@ -337,7 +345,131 @@ async function handleAddressMapPositionChange(
     isSpeakingRef.current = false;
     setIsSpeaking(false);
   }
+  // MONITOR HUMAN SPEECH USING THE BROWSER'S ECHO-CANCELLED MIC STREAM.
+  async function startHumanVoiceMonitor() {
+    if (voiceMonitorStreamRef.current) return;
 
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+
+      // The session may have been stopped while permission was requested.
+      if (!voiceConversationRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      const AudioContextClass =
+        window.AudioContext ||
+        (window as any).webkitAudioContext;
+
+      if (!AudioContextClass) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      const audioContext = new AudioContextClass();
+      const analyser = audioContext.createAnalyser();
+
+      analyser.fftSize = 512;
+
+      const microphone = audioContext.createMediaStreamSource(stream);
+      microphone.connect(analyser);
+
+      voiceMonitorStreamRef.current = stream;
+      voiceMonitorContextRef.current = audioContext;
+      voiceMonitorActiveRef.current = true;
+
+      const audioData = new Uint8Array(analyser.fftSize);
+      let speechFrames = 0;
+
+      const detectHumanSpeech = () => {
+        if (!voiceConversationRef.current) return;
+
+        analyser.getByteTimeDomainData(audioData);
+
+        let total = 0;
+
+        for (let i = 0; i < audioData.length; i++) {
+          const sample = (audioData[i] - 128) / 128;
+          total += sample * sample;
+        }
+
+        const volume = Math.sqrt(total / audioData.length);
+
+        // Require several consecutive frames to avoid reacting to tiny noises.
+        if (volume > 0.035) {
+          speechFrames++;
+        } else {
+          speechFrames = 0;
+        }
+
+        if (speechFrames >= 3) {
+          humanSpeechDetectedRef.current = true;
+
+          if (humanSpeechTimerRef.current !== null) {
+            window.clearTimeout(humanSpeechTimerRef.current);
+          }
+
+          // Keep the speech detection active briefly for delayed recognition results.
+          humanSpeechTimerRef.current = window.setTimeout(() => {
+            humanSpeechDetectedRef.current = false;
+            humanSpeechTimerRef.current = null;
+          }, 1200);
+
+          // Interrupt Genie as soon as human speech is detected.
+          if (isSpeakingRef.current) {
+            stopGenieSpeaking();
+          }
+        }
+
+        voiceMonitorFrameRef.current =
+          window.requestAnimationFrame(detectHumanSpeech);
+      };
+
+      detectHumanSpeech();
+    } catch (error) {
+      // Keep the existing browser recognition as a fallback.
+      voiceMonitorActiveRef.current = false;
+      console.warn("Human voice monitor unavailable:", error);
+    }
+  }
+
+  // STOP AND RELEASE THE EXTRA MICROPHONE MONITOR.
+  function stopHumanVoiceMonitor() {
+    if (voiceMonitorFrameRef.current !== null) {
+      window.cancelAnimationFrame(voiceMonitorFrameRef.current);
+      voiceMonitorFrameRef.current = null;
+    }
+
+    if (humanSpeechTimerRef.current !== null) {
+      window.clearTimeout(humanSpeechTimerRef.current);
+      humanSpeechTimerRef.current = null;
+    }
+
+    humanSpeechDetectedRef.current = false;
+    voiceMonitorActiveRef.current = false;
+
+    if (voiceMonitorStreamRef.current) {
+      voiceMonitorStreamRef.current
+        .getTracks()
+        .forEach((track) => track.stop());
+
+      voiceMonitorStreamRef.current = null;
+    }
+
+    if (voiceMonitorContextRef.current) {
+      void voiceMonitorContextRef.current.close();
+      voiceMonitorContextRef.current = null;
+    }
+  }
+
+  // STOP THE COMPLETE HANDS-FREE SESSION.
   // STOP THE COMPLETE HANDS-FREE SESSION.
   function stopVoiceOrdering() {
     voiceConversationRef.current = false;
@@ -349,6 +481,7 @@ async function handleAddressMapPositionChange(
       window.clearTimeout(voiceRestartTimerRef.current);
       voiceRestartTimerRef.current = null;
     }
+
     if (voiceSubmitTimerRef.current !== null) {
       window.clearTimeout(voiceSubmitTimerRef.current);
       voiceSubmitTimerRef.current = null;
@@ -363,9 +496,10 @@ async function handleAddressMapPositionChange(
     listeningRef.current = false;
     setIsListening(false);
     setMessage("");
+
+    stopHumanVoiceMonitor();
     stopGenieSpeaking();
   }
-
   // START OR RESTART MICROPHONE RECOGNITION.
   function startVoiceRecognition() {
     setVoiceError("");
@@ -413,9 +547,19 @@ async function handleAddressMapPositionChange(
       }
 
       // The first detected speech interrupts Genie immediately.
-      if (interimText.trim() && isSpeakingRef.current) {
+      // While Genie is speaking, ignore recognition results that appear
+      // to come only from Genie's speaker audio.
+      if (isSpeakingRef.current) {
+        if (
+          voiceMonitorActiveRef.current &&
+          !humanSpeechDetectedRef.current
+        ) {
+          return;
+        }
+
+        // Human speech was detected. Interrupt Genie.
         stopGenieSpeaking();
-      }
+}
 
       if (finalText.trim()) {
         finalTranscriptRef.current =
@@ -501,11 +645,20 @@ async function handleAddressMapPositionChange(
   }
 
   // START HANDS-FREE ORDERING.
-  function startVoiceOrdering() {
+  async function startVoiceOrdering() {
     if (voiceConversationRef.current || sendingRef.current) return;
+
     setVoiceError("");
+
     voiceConversationRef.current = true;
     setVoiceConversation(true);
+
+    // Start echo-cancelled human speech monitoring first.
+    await startHumanVoiceMonitor();
+
+    // Do not start recognition if the user ended the session meanwhile.
+    if (!voiceConversationRef.current) return;
+
     startVoiceRecognition();
   }
 
@@ -575,6 +728,7 @@ async function handleAddressMapPositionChange(
       }
 
       recognitionRef.current?.abort();
+      stopHumanVoiceMonitor();
 
       if ("speechSynthesis" in window) {
         window.speechSynthesis.cancel();
