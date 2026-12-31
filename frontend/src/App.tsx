@@ -1490,7 +1490,11 @@ async function handleAddressMapPositionChange(
     return /\b(show|view|open|check|display|see)\b/i.test(text) &&
       /\b(cart|basket|bag)\b/i.test(text);
   }
-  
+
+  function isCODRequest(text: string): boolean {
+    return /\b(cod|cash on delivery|pay on delivery)\b/i.test(text);
+  }
+
   function isOrderHistoryRequest(text: string): boolean {
     return /\b(my orders|previous orders|past orders|order history|show orders|view orders|list my orders)\b/i.test(
       text.trim()
@@ -1599,7 +1603,25 @@ async function handleAddressMapPositionChange(
 
     setMessage("");
     setChatError("");
+    
+    // SELECT CASH ON DELIVERY
+    if (isCODRequest(normalized)) {
+      setPaymentMethod("COD");
 
+      const reply =
+        "Cash on Delivery selected. Say confirm to place your order.";
+
+      setChatMessages((previous) => [
+        ...previous,
+        { role: "assistant", text: reply },
+      ]);
+
+      if (voiceConversationRef.current) {
+        speakResponse(reply);
+      }
+
+      return;
+    }
     // VIEW REAL CART
     if (isViewCartRequest(normalized)) {
       sendingRef.current = true;
