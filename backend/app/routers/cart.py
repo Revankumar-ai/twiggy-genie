@@ -7,6 +7,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
+from app.services.offer_service import find_best_order_offer
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
@@ -798,6 +799,7 @@ def clear_cart(
 
 @router.post("/preview")
 def preview_order(
+    coupon_code: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -928,13 +930,14 @@ def preview_order(
 
     now = datetime.now(timezone.utc)
 
-    selected_offer = find_automatic_delivery_offer(
+    selected_offer = find_best_order_offer(
         db=db,
         user=user,
         subtotal=subtotal,
         delivery_fee=delivery_fee,
         restaurant_id=restaurant_id,
         now=now,
+        coupon_code=coupon_code,
     )
 
     offer_id = None
@@ -1481,6 +1484,8 @@ def track_order(
         "delivery_distance_km": order.delivery_distance_km,
         "peak_fee": order.peak_fee,
         "surge_fee": order.surge_fee,
+        "offer_discount": int(order.offer_discount or 0),
+        "offer_code": order.offer_code,
         "total": order.total,
         "delivery_address": order.delivery_address,
         "created_at": (

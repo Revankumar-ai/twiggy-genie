@@ -154,6 +154,15 @@ class AddressRequest(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
 
+class BudgetUpdateRequest(BaseModel):
+    budget: int = Field(gt=0)
+    
+class CustomerProfileUpdateRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=160)
+    phone: str = Field(min_length=10, max_length=20)
+    city: str = Field(min_length=2, max_length=100)
+    diet: str
+    budget: int = Field(gt=0)
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
@@ -373,8 +382,121 @@ def get_my_profile(
         "budget": current_user.default_budget,
         "address": current_user.address
     }
+    
+# ==========================================
+# UPDATE CUSTOMER PROFILE
+# ==========================================
 
+@app.put("/api/me/profile")
+def update_my_profile(
+    request: CustomerProfileUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    full_name = request.full_name.strip()
+    phone = "".join(
+        ch for ch in request.phone if ch not in " ()-"
+    )
+    city = request.city.strip()
+    diet = request.diet.strip().lower()
 
+    # Validate full name
+    if len(full_name) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="Full name must contain at least 2 characters."
+        )
+
+    # Validate phone number
+    digits = phone.lstrip("+")
+
+    if not digits.isdigit() or not 10 <= len(digits) <= 15:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid phone number with 10 to 15 digits."
+        )
+
+    # Only Veg and Non-Veg are allowed in profile editing
+    if diet not in {"veg", "nonveg"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Food preference must be veg or nonveg."
+        )
+
+    if not city:
+        raise HTTPException(
+            status_code=400,
+            detail="City cannot be empty."
+        )
+
+    # Clear saved address when registered city changes
+    city_changed = (
+        city.lower() != current_user.city.strip().lower()
+    )
+
+    current_user.full_name = full_name
+    current_user.phone = phone
+    current_user.city = city
+    current_user.diet = diet
+    current_user.default_budget = request.budget
+
+    if city_changed:
+        current_user.address = None
+
+    try:
+        db.commit()
+        db.refresh(current_user)
+
+    except Exception:
+        db.rollback()
+        logging.exception("Customer profile update failed")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update your profile."
+        )
+
+    return {
+        "message": "Profile updated successfully.",
+        "user_id": current_user.id,
+        "email": current_user.email,
+        "full_name": current_user.full_name,
+        "phone": current_user.phone,
+        "diet": current_user.diet,
+        "allergens": current_user.allergens,
+        "city": current_user.city,
+        "budget": current_user.default_budget,
+        "address": current_user.address
+    }
+
+# ==========================================
+# UPDATE CUSTOMER BUDGET
+# ==========================================
+
+@app.put("/api/me/budget")
+def update_my_budget(
+    request: BudgetUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    current_user.default_budget = request.budget
+
+    try:
+        db.commit()
+        db.refresh(current_user)
+    except Exception:
+        db.rollback()
+        logging.exception("Customer budget update failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update your budget."
+        )
+
+    return {
+        "success": True,
+        "message": "Your budget was updated successfully.",
+        "budget": current_user.default_budget
+    }
 # ==========================================
 # UPDATE DELIVERY ADDRESS
 # ==========================================
@@ -505,6 +627,8 @@ def build_customer_order_response(order, db: Session):
         "delivery_fee": order.delivery_fee,
         "peak_fee": order.peak_fee or 0,
         "surge_fee": order.surge_fee or 0,
+        "offer_discount": order.offer_discount or 0,
+        "offer_code": order.offer_code,
         "delivery_distance_km": order.delivery_distance_km or 0,
         "total": order.total,
         # PAYMENT AND REFUND DETAILS

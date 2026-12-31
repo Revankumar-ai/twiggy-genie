@@ -1,15 +1,19 @@
 import os
 from mcp.server.fastmcp import FastMCP
-from mcp.server.auth.provider import AccessToken, TokenVerifier
+from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.auth.middleware.auth_context import get_access_token
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from app.services.offer_service import find_best_order_offer
 
 from app.order_confirmation import validate_order_confirmation
 from app.routers.cart import (
     check_dietary_rules,
     create_cart_fingerprint,
+    calculate_delivery_fee,
+    calculate_peak_fee,
+    calculate_surge_fee,
 )
 
 from app.database import SessionLocal
@@ -24,8 +28,18 @@ from app.models.models import (
     Order,
     OrderItem,
     DeliveryAssignment,
+    Payment,
+    Offer,
+    OfferRedemption,
 )
 
+from app.config import settings
+
+from app.services.payment_service import (
+    create_razorpay_order,
+    rupees_to_paise,
+    PaymentGatewayError,
+)
 from datetime import datetime, timezone, timedelta
 from sqlalchemy.orm import joinedload
 
@@ -34,7 +48,7 @@ from sqlalchemy.orm import joinedload
 # CUSTOMER TOKEN VERIFICATION
 # ==========================================
 
-class CustomerTokenVerifier(TokenVerifier):
+class CustomerTokenVerifier:
 
     async def verify_token(self, token: str) -> AccessToken | None:
 
@@ -97,6 +111,86 @@ async def public_health_check(request):
         "service": "Twiggy Genie MCP"
     })
 
+
+# ==========================================
+# CUSTOMER BUDGET MANAGEMENT
+# ==========================================
+
+@mcp.tool()
+def get_my_budget() -> dict:
+    """Get the authenticated customer's current saved food-ordering budget."""
+
+    access_token = get_access_token()
+
+    if not access_token:
+        raise ValueError("Customer authentication required")
+
+    db = SessionLocal()
+
+    try:
+        user = db.query(User).filter(
+            User.api_token == access_token.token
+        ).first()
+
+        if not user:
+            raise ValueError("Customer not found")
+
+        return {
+            "success": True,
+            "budget": user.default_budget,
+            "currency": "INR",
+            "message": f"Your current budget is ₹{user.default_budget}."
+        }
+
+    finally:
+        db.close()
+
+
+@mcp.tool()
+def update_my_budget(budget: int) -> dict:
+    """Update the authenticated customer's saved food-ordering budget in rupees."""
+
+    access_token = get_access_token()
+
+    if not access_token:
+        raise ValueError("Customer authentication required")
+
+    if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
+        raise ValueError("Budget must be a positive whole number in rupees.")
+
+    db = SessionLocal()
+
+    try:
+        user = (
+            db.query(User)
+            .filter(User.api_token == access_token.token)
+            .with_for_update()
+            .first()
+        )
+
+        if not user:
+            raise ValueError("Customer not found")
+
+        old_budget = user.default_budget
+        user.default_budget = budget
+
+        db.commit()
+        db.refresh(user)
+
+        return {
+            "success": True,
+            "previous_budget": old_budget,
+            "budget": user.default_budget,
+            "currency": "INR",
+            "message": f"Your budget has been updated to ₹{user.default_budget}."
+        }
+
+    except Exception:
+        db.rollback()
+        raise
+
+    finally:
+        db.close()
 
 # ==========================================
 # RESTAURANT SEARCH
@@ -602,8 +696,8 @@ def remove_from_cart(dish_id: str) -> dict:
 # ==========================================
 
 @mcp.tool()
-def preview_order() -> dict:
-    """Preview the customer's cart and generate an order confirmation ID."""
+def preview_order(coupon_code: str | None = None) -> dict:
+    """Calculate the complete order bill and generate a confirmation ID."""
 
     access_token = get_access_token()
 
@@ -613,8 +707,6 @@ def preview_order() -> dict:
     db = SessionLocal()
 
     try:
-        # Lock customer row first to serialize cart operations.
-
         user = (
             db.query(User)
             .filter(User.api_token == access_token.token)
@@ -624,8 +716,6 @@ def preview_order() -> dict:
 
         if not user:
             raise ValueError("Customer not found")
-
-        # Lock active cart before reading its items.
 
         cart = (
             db.query(Cart)
@@ -640,8 +730,6 @@ def preview_order() -> dict:
         if not cart:
             raise ValueError("Your cart is empty.")
 
-        # Load items after acquiring the cart lock.
-
         db.refresh(cart)
         _ = cart.items
 
@@ -653,12 +741,16 @@ def preview_order() -> dict:
         restaurant_ids = set()
 
         for item in cart.items:
-
             dish = item.dish
 
             if not dish:
                 raise ValueError(
                     "A dish in your cart is no longer available."
+                )
+
+            if not dish.is_available:
+                raise ValueError(
+                    f"{dish.name} is currently unavailable."
                 )
 
             restaurant_ids.add(dish.restaurant_id)
@@ -677,7 +769,6 @@ def preview_order() -> dict:
 
             try:
                 check_dietary_rules(user, dish)
-
             except Exception as exc:
                 raise ValueError(
                     str(exc.detail)
@@ -685,15 +776,16 @@ def preview_order() -> dict:
                     else str(exc)
                 )
 
-            line_total = float(dish.price) * item.quantity
+            unit_price = int(dish.price)
+            line_total = unit_price * item.quantity
             subtotal += line_total
 
             items.append({
                 "dish_id": dish.id,
                 "dish_name": dish.name,
                 "quantity": item.quantity,
-                "unit_price": float(dish.price),
-                "line_total": line_total
+                "unit_price": unit_price,
+                "line_total": line_total,
             })
 
         if len(restaurant_ids) != 1:
@@ -701,23 +793,91 @@ def preview_order() -> dict:
                 "Your cart must contain dishes from exactly one restaurant."
             )
 
-        # Check customer's budget.
+        restaurant_id = next(iter(restaurant_ids))
 
-        if subtotal > user.default_budget:
+        restaurant = db.query(Restaurant).filter(
+            Restaurant.id == restaurant_id
+        ).first()
+
+        if not restaurant:
+            raise ValueError("Restaurant not found.")
+
+        if not user.address:
             raise ValueError(
-                f"Your cart total is ₹{subtotal:.2f}, "
-                f"which exceeds your budget of ₹{user.default_budget:.2f}."
+                "Please add your delivery address before ordering."
             )
 
-        # Generate fingerprint while cart is locked.
+        # Calculate actual delivery distance and delivery fee.
+        delivery_distance_km, delivery_fee = calculate_delivery_fee(
+            restaurant,
+            user.address,
+        )
 
-        fingerprint = create_cart_fingerprint(cart)
+        peak_fee = calculate_peak_fee()
+        surge_fee = calculate_surge_fee(db)
+
+        now = datetime.now(timezone.utc)
+
+        # Find the best eligible automatic delivery offer.
+        selected_offer = find_best_order_offer(
+            db=db,
+            user=user,
+            subtotal=subtotal,
+            delivery_fee=delivery_fee,
+            restaurant_id=restaurant_id,
+            now=now,
+            coupon_code=coupon_code,
+        )
+        offer_id = None
+        offer_code = None
+        offer_target = None
+        offer_discount = 0
+        platform_discount = 0
+        restaurant_discount = 0
+        offer_title = None
+
+        if selected_offer:
+            offer = selected_offer["offer"]
+
+            offer_id = offer.id
+            offer_code = offer.code
+            offer_target = offer.target
+            offer_discount = selected_offer["discount"]
+            platform_discount = selected_offer["platform_contribution"]
+            restaurant_discount = selected_offer["restaurant_contribution"]
+            offer_title = offer.title
+
+        total = (
+            subtotal
+            + delivery_fee
+            + peak_fee
+            + surge_fee
+            - offer_discount
+        )
+
+        if total > user.default_budget:
+            raise ValueError(
+                f"Your total bill is ₹{total}, "
+                f"which exceeds your budget of ₹{user.default_budget}."
+            )
 
         confirmation = OrderConfirmation(
             user_id=user.id,
             cart_id=cart.id,
-            cart_fingerprint=fingerprint,
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=10)
+            cart_fingerprint=create_cart_fingerprint(cart),
+            subtotal=subtotal,
+            delivery_fee=delivery_fee,
+            peak_fee=peak_fee,
+            surge_fee=surge_fee,
+            delivery_distance_km=delivery_distance_km,
+            offer_id=offer_id,
+            offer_code=offer_code,
+            offer_target=offer_target,
+            offer_discount=offer_discount,
+            platform_discount=platform_discount,
+            restaurant_discount=restaurant_discount,
+            total=total,
+            expires_at=now + timedelta(minutes=10),
         )
 
         db.add(confirmation)
@@ -731,9 +891,19 @@ def preview_order() -> dict:
             "cart_id": str(cart.id),
             "items": items,
             "subtotal": subtotal,
-            "delivery_fee": 0,
-            "total": subtotal,
-            "requires_confirmation": True
+            "delivery_distance_km": delivery_distance_km,
+            "delivery_fee": delivery_fee,
+            "peak_fee": peak_fee,
+            "surge_fee": surge_fee,
+            "offer_id": offer_id,
+            "offer_title": offer_title,
+            "offer_code": offer_code,
+            "offer_target": offer_target,
+            "offer_discount": offer_discount,
+            "platform_discount": platform_discount,
+            "restaurant_discount": restaurant_discount,
+            "total": total,
+            "requires_confirmation": True,
         }
 
     except Exception:
@@ -749,19 +919,25 @@ def preview_order() -> dict:
 # ==========================================
 
 @mcp.tool()
-def place_order(confirmation_id: str) -> dict:
-    """Place an order only after receiving a valid customer confirmation ID."""
+def place_order(
+    confirmation_id: str,
+    payment_method: str,
+) -> dict:
+    """Place a confirmed order using COD or Razorpay."""
 
     access_token = get_access_token()
 
     if not access_token:
         raise ValueError("Customer authentication required")
 
+    payment_method = payment_method.strip().upper()
+
+    if payment_method not in ["COD", "RAZORPAY"]:
+        raise ValueError("Payment method must be COD or RAZORPAY.")
+
     db = SessionLocal()
 
     try:
-        # Lock customer row first.
-
         user = (
             db.query(User)
             .filter(User.api_token == access_token.token)
@@ -771,8 +947,6 @@ def place_order(confirmation_id: str) -> dict:
 
         if not user:
             raise ValueError("Customer not found")
-
-        # Lock active cart.
 
         cart = (
             db.query(Cart)
@@ -787,8 +961,6 @@ def place_order(confirmation_id: str) -> dict:
         if not cart:
             raise ValueError("Your cart is empty.")
 
-        # Load cart items after acquiring the lock.
-
         db.refresh(cart)
         _ = cart.items
 
@@ -796,8 +968,6 @@ def place_order(confirmation_id: str) -> dict:
             raise ValueError("Your cart is empty.")
 
         now = datetime.now(timezone.utc)
-
-        # Validate confirmation.
 
         confirmation = validate_order_confirmation(
             db=db,
@@ -809,15 +979,22 @@ def place_order(confirmation_id: str) -> dict:
 
         subtotal = 0
         order_items = []
+        restaurant_ids = set()
 
         for item in cart.items:
-
             dish = item.dish
 
             if not dish:
                 raise ValueError(
                     "A dish in your cart is no longer available."
                 )
+
+            if not dish.is_available:
+                raise ValueError(
+                    f"{dish.name} is currently unavailable."
+                )
+
+            restaurant_ids.add(dish.restaurant_id)
 
             restaurant = db.query(Restaurant).filter(
                 Restaurant.id == dish.restaurant_id
@@ -833,7 +1010,6 @@ def place_order(confirmation_id: str) -> dict:
 
             try:
                 check_dietary_rules(user, dish)
-
             except Exception as exc:
                 raise ValueError(
                     str(exc.detail)
@@ -841,15 +1017,21 @@ def place_order(confirmation_id: str) -> dict:
                     else str(exc)
                 )
 
-            subtotal += int(dish.price) * item.quantity
+            unit_price = int(dish.price)
+            subtotal += unit_price * item.quantity
 
             order_items.append(
                 OrderItem(
                     dish_id=dish.id,
                     dish_name=dish.name,
-                    unit_price=int(dish.price),
-                    quantity=item.quantity
+                    unit_price=unit_price,
+                    quantity=item.quantity,
                 )
+            )
+
+        if len(restaurant_ids) != 1:
+            raise ValueError(
+                "Your cart must contain dishes from exactly one restaurant."
             )
 
         if not user.address:
@@ -857,20 +1039,56 @@ def place_order(confirmation_id: str) -> dict:
                 "Please add a delivery address before ordering."
             )
 
-        restaurant_ids = {
-            item.dish.restaurant_id
-            for item in cart.items
-        }
+        restaurant_id = next(iter(restaurant_ids))
 
-        if len(restaurant_ids) != 1:
+        restaurant = db.query(Restaurant).filter(
+            Restaurant.id == restaurant_id
+        ).first()
+
+        if not restaurant:
+            raise ValueError("Restaurant not found.")
+
+        # Use the exact charges saved in the preview.
+        delivery_distance_km = confirmation.delivery_distance_km
+        delivery_fee = confirmation.delivery_fee
+        peak_fee = confirmation.peak_fee
+        surge_fee = confirmation.surge_fee
+        total = confirmation.total
+
+        offer_id = confirmation.offer_id
+        offer_discount = int(confirmation.offer_discount or 0)
+        platform_discount = int(confirmation.platform_discount or 0)
+        restaurant_discount = int(confirmation.restaurant_discount or 0)
+
+        if subtotal != confirmation.subtotal:
             raise ValueError(
-                "Your cart must contain dishes from exactly one restaurant."
+                "Cart subtotal changed. Please preview your order again."
             )
 
-        delivery_fee = 0
-        total = subtotal + delivery_fee
+        # Verify the current delivery distance and fee.
+        current_distance_km, current_delivery_fee = calculate_delivery_fee(
+            restaurant,
+            user.address,
+        )
 
-        restaurant_id = next(iter(restaurant_ids))
+        if (
+            current_distance_km != delivery_distance_km
+            or current_delivery_fee != delivery_fee
+        ):
+            raise ValueError(
+                "Delivery details changed. Please preview your order again."
+            )
+
+        if total > user.default_budget:
+            raise ValueError(
+                "Your confirmed order total exceeds your budget."
+            )
+
+        commission_rate = 10.0
+        commission_amount = int(
+            round(subtotal * commission_rate / 100)
+        )
+        restaurant_earning = subtotal - commission_amount
 
         order = Order(
             user_id=user.id,
@@ -878,37 +1096,164 @@ def place_order(confirmation_id: str) -> dict:
             status="PLACED",
             subtotal=subtotal,
             delivery_fee=delivery_fee,
+            peak_fee=peak_fee,
+            surge_fee=surge_fee,
+            delivery_distance_km=delivery_distance_km,
             total=total,
+            commission_rate=commission_rate,
+            commission_amount=commission_amount,
+            restaurant_earning=restaurant_earning,
             delivery_address=user.address,
-            items=order_items
+            items=order_items,
+            offer_id=offer_id,
+            offer_code=confirmation.offer_code,
+            offer_target=confirmation.offer_target,
+            offer_discount=offer_discount,
+            platform_discount=platform_discount,
+            restaurant_discount=restaurant_discount,
         )
 
         db.add(order)
+        db.flush()
 
-        # Consume confirmation and close cart atomically.
+        # Reserve the automatic offer, if one was applied.
+        if offer_id:
+            offer = (
+                db.query(Offer)
+                .filter(Offer.id == offer_id)
+                .with_for_update()
+                .first()
+            )
 
+            if not offer or not offer.is_active:
+                raise ValueError(
+                    "This offer is no longer available."
+                )
+
+            if offer.start_at > now or offer.end_at < now:
+                raise ValueError("This offer has expired.")
+
+            if (
+                offer.usage_limit is not None
+                and offer.usage_count >= offer.usage_limit
+            ):
+                raise ValueError(
+                    "This offer has reached its usage limit."
+                )
+
+            if offer.platform_budget is not None:
+                available_budget = (
+                    offer.platform_budget
+                    - (offer.platform_spent or 0)
+                    - (offer.platform_reserved or 0)
+                )
+
+                if platform_discount > available_budget:
+                    raise ValueError(
+                        "Offer budget is no longer available."
+                    )
+
+                offer.platform_reserved = (
+                    (offer.platform_reserved or 0)
+                    + platform_discount
+                )
+
+            offer.usage_count = (offer.usage_count or 0) + 1
+
+            redemption = OfferRedemption(
+                offer_id=offer.id,
+                user_id=user.id,
+                order_id=order.id,
+                status="RESERVED",
+                discount_amount=offer_discount,
+                platform_contribution=platform_discount,
+                restaurant_contribution=restaurant_discount,
+            )
+
+            db.add(redemption)
+
+        # Create the payment record.
+        amount_paise = rupees_to_paise(total)
+
+        if payment_method == "COD":
+            payment = Payment(
+                order_id=order.id,
+                method="COD",
+                status="PENDING",
+                provider="COD",
+                amount_paise=amount_paise,
+                currency="INR",
+            )
+
+            payment_details = {
+                "method": "COD",
+                "status": "PENDING",
+                "amount": amount_paise,
+                "currency": "INR",
+                "message": "Pay cash when your order is delivered.",
+            }
+
+        else:
+            razorpay_order = create_razorpay_order(
+                amount_paise=amount_paise,
+                receipt=order.id[:40],
+                notes={"order_id": order.id},
+            )
+
+            payment = Payment(
+                order_id=order.id,
+                method="RAZORPAY",
+                status="CREATED",
+                provider="RAZORPAY",
+                amount_paise=amount_paise,
+                currency="INR",
+                razorpay_order_id=razorpay_order["id"],
+            )
+
+            payment_details = {
+                "method": "RAZORPAY",
+                "status": "CREATED",
+                "razorpay_key_id": settings.razorpay_key_id,
+                "razorpay_order_id": razorpay_order["id"],
+                "amount": razorpay_order["amount"],
+                "currency": razorpay_order["currency"],
+            }
+
+        db.add(payment)
+
+        # Consume confirmation and close cart.
         confirmation.used_at = now
         cart.status = "ordered"
 
         db.commit()
         db.refresh(order)
+        db.refresh(payment)
 
         return {
-            "message": "Order placed successfully!",
+            "message": "Order created successfully.",
             "order_id": str(order.id),
             "status": order.status,
             "subtotal": order.subtotal,
+            "delivery_distance_km": order.delivery_distance_km,
             "delivery_fee": order.delivery_fee,
+            "peak_fee": order.peak_fee,
+            "surge_fee": order.surge_fee,
+            "offer_discount": order.offer_discount,
             "total": order.total,
+            "payment": payment_details,
             "items": [
                 {
                     "dish_name": item.dish_name,
                     "quantity": item.quantity,
-                    "unit_price": item.unit_price
+                    "unit_price": item.unit_price,
                 }
                 for item in order.items
-            ]
+            ],
         }
+
+    except PaymentGatewayError as exc:
+        db.rollback()
+        raise ValueError(str(exc))
 
     except Exception:
         db.rollback()
@@ -916,8 +1261,7 @@ def place_order(confirmation_id: str) -> dict:
 
     finally:
         db.close()
-
-
+        
 # ==========================================
 # TRACK ORDER
 # ==========================================
@@ -999,6 +1343,13 @@ def track_order(order_id: str) -> dict:
             "status": order.status,
             "subtotal": order.subtotal,
             "delivery_fee": order.delivery_fee,
+            "peak_fee": order.peak_fee,
+            "surge_fee": order.surge_fee,
+
+            # Offer details
+            "offer_discount": int(order.offer_discount or 0),
+            "offer_code": order.offer_code,
+
             "total": order.total,
             "delivery_address": order.delivery_address,
 

@@ -13,6 +13,7 @@ from app.models.models import (
     DeliveryPartner,
     DeliveryEarning,
     Order,
+    User,
     Payment,
     Offer,
     OfferRedemption,
@@ -126,6 +127,16 @@ def order_response(order, assignment=None, request_type="ACTIVE", db=None):
         .first()
     ) if db else None
 
+    # Show customer contact details only to the assigned delivery partner.
+    customer = None
+
+    if db and request_type == "ACTIVE" and assignment:
+        customer = (
+            db.query(User)
+            .filter(User.id == order.user_id)
+            .first()
+        )
+
     return {
         "assignment_id": assignment.id if assignment else None,
         "order_id": order.id,
@@ -138,6 +149,10 @@ def order_response(order, assignment=None, request_type="ACTIVE", db=None):
         "assigned_at": assignment.assigned_at if assignment else None,
         "request_type": request_type,
         "restaurant_id": order.restaurant_id,
+
+        # Customer details
+        "customer_name": customer.full_name if customer else None,
+        "customer_phone": customer.phone if customer else None,
 
         # Restaurant details
         "restaurant_name": restaurant.name if restaurant else None,
@@ -155,7 +170,6 @@ def order_response(order, assignment=None, request_type="ACTIVE", db=None):
         "peak_fee": order.peak_fee,
         "surge_fee": order.surge_fee,
     }
-
 
 @router.get("/orders")
 def get_my_delivery_orders(
