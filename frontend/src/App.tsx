@@ -29,6 +29,7 @@ import {
   previewCartOrder,
   placeCartOrder,
   verifyRazorpayPayment,
+  updateCustomerProfile,
   isAdminLoggedIn,
   type CartResponse,
   type Restaurant,
@@ -54,6 +55,7 @@ import "leaflet/dist/leaflet.css";
 interface ChatMessage {
   role: "user" | "assistant";
   text: string;
+  orders?: any[];
 }
 
 interface LocationInfo {
@@ -201,7 +203,13 @@ function App() {
   const [profileError, setProfileError] = useState("");
   const [profileSuccess, setProfileSuccess] = useState("");
   const [editingAddress, setEditingAddress] = useState(false);
-
+  // CUSTOMER PROFILE EDITING
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileName, setProfileName] = useState("");
+  const [profilePhone, setProfilePhone] = useState("");
+  const [profileCity, setProfileCity] = useState("");
+  const [profileDiet, setProfileDiet] = useState<"veg" | "nonveg">("veg");
+  const [profileBudget, setProfileBudget] = useState("500");
   const [addressLine1, setAddressLine1] = useState("");
   const [addressLine2, setAddressLine2] = useState("");
   const [addressCity, setAddressCity] = useState("");
@@ -854,6 +862,86 @@ async function handleAddressMapPositionChange(
       setOrdersLoading(false);
     }
   }
+  
+
+  // SAVE CUSTOMER PROFILE
+  async function handleSaveProfile(
+    event: React.FormEvent<HTMLFormElement>
+  ) {
+    event.preventDefault();
+
+    setProfileError("");
+    setProfileSuccess("");
+
+    if (
+      !profileName.trim() ||
+      !profilePhone.trim() ||
+      !profileCity.trim()
+    ) {
+      setProfileError("Please complete all required profile fields.");
+      return;
+    }
+
+    const normalizedPhone = profilePhone.replace(/[\s()-]/g, "");
+
+    if (!/^\+?[0-9]{10,15}$/.test(normalizedPhone)) {
+      setProfileError("Please enter a valid phone number.");
+      return;
+    }
+
+    const budget = Number(profileBudget);
+
+    if (!Number.isFinite(budget) || budget <= 0) {
+      setProfileError("Please enter a valid food budget.");
+      return;
+    }
+
+    setProfileSaving(true);
+
+    try {
+      const updatedProfile = await updateCustomerProfile({
+        full_name: profileName.trim(),
+        phone: normalizedPhone,
+        city: profileCity.trim(),
+        diet: profileDiet,
+        budget,
+      });
+
+      setProfile(updatedProfile);
+
+      setCustomerName(
+        updatedProfile.full_name ||
+        updatedProfile.email ||
+        "Customer"
+      );
+
+      setCity(updatedProfile.city || "Hyderabad");
+
+      setProfileName(updatedProfile.full_name || "");
+      setProfilePhone(updatedProfile.phone || "");
+      setProfileCity(updatedProfile.city || "");
+      setProfileDiet(
+        updatedProfile.diet === "nonveg" ? "nonveg" : "veg"
+      );
+      setProfileBudget(String(updatedProfile.budget));
+
+      setEditingProfile(false);
+      setProfileSuccess("Profile updated successfully!");
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error
+          ? err.message
+          : "Unable to update profile.";
+
+      setProfileError(errorMessage);
+
+      if (errorMessage.toLowerCase().includes("session has expired")) {
+        handleLogout();
+      }
+    } finally {
+      setProfileSaving(false);
+    }
+  }
 
   // SAVE DELIVERY ADDRESS
   async function handleSaveAddress(event: React.FormEvent<HTMLFormElement>) {
@@ -1402,6 +1490,12 @@ async function handleAddressMapPositionChange(
     return /\b(show|view|open|check|display|see)\b/i.test(text) &&
       /\b(cart|basket|bag)\b/i.test(text);
   }
+  
+  function isOrderHistoryRequest(text: string): boolean {
+    return /\b(my orders|previous orders|past orders|order history|show orders|view orders|list my orders)\b/i.test(
+      text.trim()
+    );
+  }
 
     // BASIC VOICE NAVIGATION
   function handleVoiceNavigation(command: string): boolean {
@@ -1540,6 +1634,29 @@ async function handleAddressMapPositionChange(
       return;
     }
 
+    // OPEN CUSTOMER ORDER HISTORY
+    if (isOrderHistoryRequest(userMessage)) {
+      setMessage("");
+
+      await handleOpenOrders();
+
+      const reply = "Sure! Here are your previous orders.";
+
+      setChatMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          text: reply,
+        },
+      ]);
+
+      if (voiceConversationRef.current) {
+        speakResponse(reply);
+      }
+
+      return;
+    }
+    
     // CANCEL PENDING PREVIEW
     if (orderPreview?.confirmation_id && isOrderCancellation(normalized)) {
       setOrderPreview(null);
@@ -1609,10 +1726,23 @@ async function handleAddressMapPositionChange(
       const response = await chatWithGenie(userMessage, history);
 
       setHistory(response.history);
+
       responseText = response.reply;
 
-      // Refresh actual cart after Genie uses its tools.
+      // Refresh cart after Genie uses its MCP tools.
       await refreshCart();
+
+      // Refresh customer profile to get the latest saved budget.
+      try {
+        const latestProfile = await getCustomerProfile();
+
+        setProfile(latestProfile);
+      } catch (profileRefreshError) {
+        console.error(
+          "Failed to refresh customer profile:",
+          profileRefreshError
+        );
+      }
 
       setChatMessages((previous) => [
         ...previous,
@@ -2064,35 +2194,176 @@ async function handleAddressMapPositionChange(
 
                 {profile && (
                   <>
+                    {/* PERSONAL INFORMATION */}
                     <div className="profile-details">
-                      <h3>Personal Information</h3>
+                      <div className="profile-address-heading">
+                        <h3>Personal Information</h3>
 
-                      <div className="profile-detail-row">
-                        <strong>Full Name</strong>
-                        <span>{profile.full_name || "Not available"}</span>
+                        {!editingProfile && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileName(profile.full_name || "");
+                              setProfilePhone(profile.phone || "");
+                              setProfileCity(profile.city || "");
+                              setProfileDiet(
+                                profile.diet === "nonveg" ? "nonveg" : "veg"
+                              );
+                              setProfileBudget(String(profile.budget || 500));
+
+                              setEditingAddress(false);
+                              setEditingProfile(true);
+                              setProfileError("");
+                              setProfileSuccess("");
+                            }}
+                          >
+                            ✏️ Edit Profile
+                          </button>
+                        )}
                       </div>
 
-                      <div className="profile-detail-row">
-                        <strong>Email</strong>
-                        <span>{profile.email || "Not available"}</span>
-                      </div>
+                      {editingProfile ? (
+                        <form
+                          className="address-form"
+                          onSubmit={handleSaveProfile}
+                        >
+                          <div className="auth-field">
+                            <label htmlFor="profile-name">Full Name *</label>
+                            <input
+                              id="profile-name"
+                              type="text"
+                              value={profileName}
+                              onChange={(e) => setProfileName(e.target.value)}
+                              placeholder="Enter your full name"
+                              minLength={2}
+                              maxLength={160}
+                              required
+                            />
+                          </div>
 
-                      <div className="profile-detail-row">
-                        <strong>Registered City</strong>
-                        <span>{profile.city}</span>
-                      </div>
+                          <div className="auth-field">
+                            <label htmlFor="profile-phone">Mobile Number *</label>
+                            <input
+                              id="profile-phone"
+                              type="tel"
+                              value={profilePhone}
+                              onChange={(e) => setProfilePhone(e.target.value)}
+                              placeholder="Enter mobile number"
+                              maxLength={15}
+                              required
+                            />
+                          </div>
 
-                      <div className="profile-detail-row">
-                        <strong>Food Preference</strong>
-                        <span>{profile.diet}</span>
-                      </div>
+                          <div className="auth-field">
+                            <label htmlFor="profile-email">Email</label>
+                            <input
+                              id="profile-email"
+                              type="email"
+                              value={profile.email || ""}
+                              disabled
+                            />
+                            <small>Email address cannot be changed here.</small>
+                          </div>
 
-                      <div className="profile-detail-row">
-                        <strong>Budget</strong>
-                        <span>₹{profile.budget}</span>
-                      </div>
+                          <div className="auth-field">
+                            <label htmlFor="profile-city">Registered City *</label>
+                            <input
+                              id="profile-city"
+                              type="text"
+                              value={profileCity}
+                              onChange={(e) => setProfileCity(e.target.value)}
+                              placeholder="Enter your city"
+                              required
+                            />
+                          </div>
+
+                          <div className="auth-field">
+                            <label htmlFor="profile-diet">Food Preference *</label>
+                            <select
+                              id="profile-diet"
+                              value={profileDiet}
+                              onChange={(e) =>
+                                setProfileDiet(e.target.value as "veg" | "nonveg")
+                              }
+                              required
+                            >
+                              <option value="veg">Vegetarian</option>
+                              <option value="nonveg">Non-Vegetarian</option>
+                            </select>
+                          </div>
+
+                          <div className="auth-field">
+                            <label htmlFor="profile-budget">Food Budget (₹) *</label>
+                            <input
+                              id="profile-budget"
+                              type="number"
+                              min="1"
+                              value={profileBudget}
+                              onChange={(e) => setProfileBudget(e.target.value)}
+                              placeholder="Enter your budget"
+                              required
+                            />
+                          </div>
+
+                          <div className="address-actions">
+                            <button type="submit" disabled={profileSaving}>
+                              {profileSaving ? "Saving..." : "💾 Save Changes"}
+                            </button>
+
+                            <button
+                              type="button"
+                              className="cancel-button"
+                              onClick={() => {
+                                setEditingProfile(false);
+                                setProfileError("");
+                                setProfileSuccess("");
+                              }}
+                              disabled={profileSaving}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <>
+                          <div className="profile-detail-row">
+                            <strong>Full Name</strong>
+                            <span>{profile.full_name || "Not available"}</span>
+                          </div>
+
+                          <div className="profile-detail-row">
+                            <strong>Email</strong>
+                            <span>{profile.email || "Not available"}</span>
+                          </div>
+
+                          <div className="profile-detail-row">
+                            <strong>Mobile Number</strong>
+                            <span>{profile.phone || "Not available"}</span>
+                          </div>
+
+                          <div className="profile-detail-row">
+                            <strong>Registered City</strong>
+                            <span>{profile.city}</span>
+                          </div>
+
+                          <div className="profile-detail-row">
+                            <strong>Food Preference</strong>
+                            <span>
+                              {profile.diet === "veg"
+                                ? "Vegetarian"
+                                : "Non-Vegetarian"}
+                            </span>
+                          </div>
+
+                          <div className="profile-detail-row">
+                            <strong>Budget</strong>
+                            <span>₹{profile.budget}</span>
+                          </div>
+                        </>
+                      )}
                     </div>
 
+                    {/* DELIVERY ADDRESS */}
                     <div className="profile-address">
                       <div className="profile-address-heading">
                         <div>
@@ -2182,7 +2453,6 @@ async function handleAddressMapPositionChange(
                             <label htmlFor="address-line1">
                               House / Flat / Street Address *
                             </label>
-
                             <input
                               id="address-line1"
                               type="text"
@@ -2200,7 +2470,6 @@ async function handleAddressMapPositionChange(
                             <label htmlFor="address-line2">
                               Area / Landmark (Optional)
                             </label>
-
                             <input
                               id="address-line2"
                               type="text"
@@ -2216,7 +2485,6 @@ async function handleAddressMapPositionChange(
                           <div className="address-grid">
                             <div className="auth-field">
                               <label htmlFor="address-city">City *</label>
-
                               <input
                                 id="address-city"
                                 type="text"
@@ -2231,7 +2499,6 @@ async function handleAddressMapPositionChange(
 
                             <div className="auth-field">
                               <label htmlFor="address-state">State *</label>
-
                               <input
                                 id="address-state"
                                 type="text"
@@ -2246,10 +2513,7 @@ async function handleAddressMapPositionChange(
                           </div>
 
                           <div className="auth-field">
-                            <label htmlFor="address-pincode">
-                              PIN Code *
-                            </label>
-
+                            <label htmlFor="address-pincode">PIN Code *</label>
                             <input
                               id="address-pincode"
                               type="text"
@@ -2268,7 +2532,6 @@ async function handleAddressMapPositionChange(
 
                           <div className="address-map-section">
                             <h3>📍 Choose Your Delivery Location</h3>
-
                             <p>
                               Click anywhere on the map or drag the marker
                               to your exact delivery location.
@@ -2280,9 +2543,7 @@ async function handleAddressMapPositionChange(
                               scrollWheelZoom={true}
                               style={{ height: "320px", width: "100%" }}
                             >
-                              <AddressMapController
-                                position={mapPosition}
-                              />
+                              <AddressMapController position={mapPosition} />
 
                               <TileLayer
                                 attribution="&copy; OpenStreetMap contributors"
@@ -2604,6 +2865,7 @@ async function handleAddressMapPositionChange(
                             ["Delivery Fee", order.delivery_fee],
                             ["Peak Fee", order.peak_fee],
                             ["Surge Fee", order.surge_fee],
+                            ["Offer Discount", -Number(order.offer_discount || 0)],
                           ].map(([label, value]) => (
                             <div className="cart-total" key={String(label)}>
                               <span>{label}</span>
@@ -2622,7 +2884,6 @@ async function handleAddressMapPositionChange(
                             <strong>Total</strong>
                             <strong>₹{Number(order.total || 0).toFixed(2)}</strong>
                           </div>
-
                           <hr />
 
                           <h3>Payment Details</h3>

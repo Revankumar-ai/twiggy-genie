@@ -189,6 +189,14 @@ export interface CustomerProfile {
   address: DeliveryAddress | null;
 }
 
+export interface CustomerProfileUpdateRequest {
+  full_name: string;
+  phone: string;
+  city: string;
+  diet: "veg" | "nonveg";
+  budget: number;
+}
+
 export interface AddressRequest {
   line1: string;
   line2?: string | null;
@@ -375,6 +383,36 @@ export async function getCustomerProfile(): Promise<CustomerProfile> {
   return apiRequest(
     "/api/me",
     {},
+    "customer"
+  );
+}
+
+export async function updateCustomerProfile(
+  details: CustomerProfileUpdateRequest
+): Promise<CustomerProfile> {
+  return apiRequest<CustomerProfile>(
+    "/api/me/profile",
+    {
+      method: "PUT",
+      body: JSON.stringify(details),
+    },
+    "customer"
+  );
+}
+
+export async function updateCustomerBudget(
+  budget: number
+): Promise<{
+  success: boolean;
+  message: string;
+  budget: number;
+}> {
+  return apiRequest(
+    "/api/me/budget",
+    {
+      method: "PUT",
+      body: JSON.stringify({ budget }),
+    },
     "customer"
   );
 }
@@ -916,6 +954,8 @@ export interface CustomerOrder {
   peak_fee: number;
   surge_fee: number;
   delivery_distance_km: number;
+  offer_discount: number;
+  offer_code?: string | null;
   total: number;
 
   delivery_address: DeliveryAddress | Record<string, unknown>;
@@ -939,6 +979,11 @@ export interface CustomerOrder {
     provider: string | null;
     amount_paise: number | null;
     razorpay_payment_id: string | null;
+
+    // Refund details
+    refund_status: "NONE" | "PENDING" | "PROCESSED" | "FAILED";
+    razorpay_refund_id: string | null;
+    refunded_at: string | null;
   } | null;
 
   // Delivery partner details

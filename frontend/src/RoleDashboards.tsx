@@ -2148,7 +2148,19 @@ export function DeliveryDashboard({
             <span>Customer delivery address</span>
             <strong>{addressText(order.delivery_address)}</strong>
           </div>
+          {type === "active" && order.customer_phone && (
+            <div className="dp-detail">
+              <span>Customer contact</span>
+              <strong>{order.customer_name || "Customer"}</strong>
 
+              <a
+                href={`tel:${order.customer_phone}`}
+                className="dp-call-customer"
+              >
+                📞 Call Customer
+              </a>
+            </div>
+          )}
           <div className="dp-detail">
             <span>Order value</span>
             <strong>₹{Number(order.total || 0).toFixed(2)}</strong>
